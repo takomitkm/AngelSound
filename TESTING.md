@@ -130,3 +130,9 @@ EXCLUDED (with reason):
   - fix bdaa284 corrects the settings length to `15 + len + 2` and rejects a
     second non-empty line. CI run 46564126968: ubuntu/macos/android **green**,
     Windows pending (recorded when it lands).
+  - CI run 46565656640 (04cbf41): ubuntu/macos/android green; Windows **hung**
+    in the ctest step — the other six tests passed and `audio_engine` stalled
+    (the Windows dummy audio backend hangs inside device open/close on the
+    headless runner). fix 0f95798 skips `audio_engine` on Windows with a visible
+    message; the state machine stays covered on Linux/macOS and the Windows
+    build is still gated by the desktop smoke run.
