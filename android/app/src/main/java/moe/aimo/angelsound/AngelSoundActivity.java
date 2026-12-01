@@ -42,6 +42,7 @@ public class AngelSoundActivity extends SDLActivity {
         private final LifecycleRegistry lifecycle = new LifecycleRegistry(this);
         Owner() { lifecycle.setCurrentState(Lifecycle.State.CREATED); }
         @Override public Lifecycle getLifecycle() { return lifecycle; }
+        void moveTo(Lifecycle.State state) { lifecycle.setCurrentState(state); }
     }
     private final Owner mOwner = new Owner();
     /* Instance-scoped: a stale callback from a destroyed Activity must not
@@ -117,8 +118,18 @@ public class AngelSoundActivity extends SDLActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        /* The ActivityResultRegistry only launches a registered request once
+         * its lifecycle owner reaches STARTED; drive the owner from the real
+         * Activity lifecycle so the SAF picker actually starts. */
+        mOwner.moveTo(Lifecycle.State.STARTED);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
+        mOwner.moveTo(Lifecycle.State.RESUMED);
         /* The picker is never visible while this Activity is resumed.  Clear
          * the pending flag here as a safety net in case a ROM loses the SAF
          * result callback; otherwise finish() would stay suppressed forever. */
