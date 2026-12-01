@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <io.h>
 #else
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #endif

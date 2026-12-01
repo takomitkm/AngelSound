@@ -8,6 +8,9 @@
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #define WAV_READ_MAX_BYTES (512u * 1024 * 1024)
