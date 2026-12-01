@@ -323,8 +323,7 @@ static void handle_delete(App *app)
 
 static void handle_folder(App *app)
 {
-    fprintf(stderr, "angelsound: handle_folder -> request picker\n");
-    fflush(stderr);
+    SDL_Log("handle_folder -> request picker");
     engine_request_folder_picker();
     ui_set_status(app->ui, "Choose a recordings folder ...");
 }
