@@ -166,9 +166,13 @@ dummy-audio CI could catch. Each was fixed and re-verified on the device:
 
 Verified on device: record (`.part` -> `ASREC`), WAV structure, Play while
 recording is refused (REC indicator persists), Stop seals once, pause/resume,
-delete with confirm, background finalize (record -> Home -> `ASREC` appears),
-SAF folder pick + `settings.txt` written with the tree URI. Not automatable on
-this ROM: the DocumentsUI "use this folder" confirm bar ignores `input tap`
-(a ROM picker quirk, not an app path); SAF write-from-cache was verified only
-at the settings/URI level here and remains a manual step on a picker that
-accepts the tap.
+delete with confirm, background finalize (record -> Home -> `ASREC` appears).
+
+SAF end-to-end (folder confirmed once by a human tap, since this ROM's
+DocumentsUI "use this folder" bar ignores `input tap` — a picker quirk, not an
+app path): pick `Download/MusicRW` -> `settings.txt` gets the tree URI ->
+record writes a private-cache `.angelsound-*.part` -> Stop commits it through
+`writeFromCache` and removes the cache -> `ASREC_20261201-195354.wav` (7.5 MB,
+PCM mono 44100/16, riff+8 == size, data+44 == size) lands in the SAF folder ->
+the list shows it -> force-stop + relaunch keeps the SAF URI in `settings.txt`
+and the take in the list.
