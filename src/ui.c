@@ -152,6 +152,10 @@ UiAction ui_handle_event(Ui *ui, SDL_Event *e, UiModel *m)
         ui->my = e->motion.y;
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+        fprintf(stderr, "angelsound: MOUSE_DOWN which=%u (TOUCH=%u) x=%.1f y=%.1f\n",
+                (unsigned)e->button.which, (unsigned)SDL_TOUCH_MOUSEID,
+                e->button.x, e->button.y);
+        fflush(stderr);
         if (e->button.which == SDL_TOUCH_MOUSEID) {
             break;
         }
@@ -161,6 +165,9 @@ UiAction ui_handle_event(Ui *ui, SDL_Event *e, UiModel *m)
         }
         int selected = m->selected;
         UiAction action = ui_hit_action(m, e->button.x, e->button.y, &selected);
+        fprintf(stderr, "angelsound: hit x=%.1f y=%.1f -> action=%d\n",
+                e->button.x, e->button.y, (int)action);
+        fflush(stderr);
         m->selected = selected;
         return action;
     }
@@ -189,6 +196,9 @@ UiAction ui_handle_event(Ui *ui, SDL_Event *e, UiModel *m)
         SDL_ConvertEventToRenderCoordinates(ui->renderer, e);
         SDL_FingerID finger = e->tfinger.fingerID;
         if (e->type == SDL_EVENT_FINGER_DOWN) {
+            fprintf(stderr, "angelsound: FINGER_DOWN finger=%llu x=%.1f y=%.1f\n",
+                    (unsigned long long)finger, e->tfinger.x, e->tfinger.y);
+            fflush(stderr);
             if (ui->drag_finger != 0) {
                 break; /* second finger: ignore */
             }
