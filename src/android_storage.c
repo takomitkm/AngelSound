@@ -324,12 +324,17 @@ bool android_storage_write_from_cache(const char *uri, const char *name, const c
 static unsigned g_mic_request;
 static unsigned g_mic_ready;
 static bool g_mic_value;
+/* Set once a request has come back granted; lets subsequent Record presses
+ * start immediately instead of re-requesting (SDL has no synchronous query,
+ * and a re-request while already granted does not reliably call back). */
+static bool g_mic_known_granted;
 
 static void SDLCALL mic_callback(void *userdata, const char *permission, bool granted)
 {
     (void)userdata;
     (void)permission;
     g_mic_value = granted;
+    g_mic_known_granted = granted;
     /* Only record the result; matching it to the live request happens in
      * android_microphone_result_ready() (B3). */
     unsigned id = g_mic_request;
@@ -339,10 +344,7 @@ static void SDLCALL mic_callback(void *userdata, const char *permission, bool gr
 
 bool android_permission_granted(void)
 {
-    /* SDL has no synchronous permission query API; the engine always calls
-     * android_request_microphone(), which completes immediately when the
-     * permission is already granted. No process-wide cache is used (B3). */
-    return false;
+    return g_mic_known_granted;
 }
 
 bool android_request_microphone(void)

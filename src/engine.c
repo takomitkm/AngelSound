@@ -336,10 +336,14 @@ static void handle_action(App *app, UiAction action)
             break;
         }
 #if defined(__ANDROID__)
-        /* One permission request per genuine Record action.  When already
-         * granted SDL calls back synchronously; a stale result from an
-         * earlier request is rejected by the token check in the frame loop.
-         * Double-taps and same-frame repeats are blocked here (B3). */
+        /* Already granted in this session: start immediately. Otherwise make
+         * one tokenized request; double-taps are blocked while pending, and a
+         * stale result from an earlier request is rejected by the token check
+         * in the frame loop (B3). */
+        if (android_permission_granted()) {
+            start_recording(app);
+            break;
+        }
         if (app->permission_pending) {
             break;
         }
