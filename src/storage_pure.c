@@ -27,12 +27,28 @@ size_t storage_parse_settings(const char *text, char *out, size_t cap)
         return 0;
     }
     /* Reject embedded NUL/control characters instead of silently truncating
-     * a path at a newline (B1).  A valid line has exactly one trailing
-     * newline (or EOF) and nothing but the path before it. */
+     * a path at a newline (B1). */
     for (size_t i = 0; i < len; i++) {
         if ((unsigned char)value[i] < 0x20) {
             return 0;
         }
+    }
+    /* A valid settings file has exactly one line: after the terminating
+     * newline (or EOF) there must be nothing but optional whitespace.  A
+     * second non-empty line means the stored value was truncated, so reject
+     * it rather than silently loading a shortened path (B1). */
+    const char *rest = value + len;
+    if (*rest == '\r') {
+        rest++;
+    }
+    if (*rest == '\n') {
+        rest++;
+    }
+    while (*rest == '\n' || *rest == '\r' || *rest == ' ' || *rest == '\t') {
+        rest++;
+    }
+    if (*rest != '\0') {
+        return 0;
     }
     memcpy(out, value, len);
     out[len] = '\0';
@@ -42,10 +58,11 @@ size_t storage_parse_settings(const char *text, char *out, size_t cap)
 int storage_format_settings(const char *location, char *out, size_t cap)
 {
     if (location == NULL || *location == '\0' || strchr(location, '\r') != NULL ||
-        strchr(location, '\n') != NULL || strchr(location, '\0') != NULL) {
+        strchr(location, '\n') != NULL) {
         return -1; /* refuse to write a value the parser cannot read back */
     }
-    size_t need = strlen(location) + sizeof("recordings_dir=\n") - 1;
+    /* "recordings_dir=" (15) + value + "\n" (1) + NUL (1) */
+    size_t need = strlen("recordings_dir=") + strlen(location) + 2;
     if (cap < need) {
         return -1;
     }
