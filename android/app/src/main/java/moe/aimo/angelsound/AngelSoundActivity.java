@@ -40,9 +40,8 @@ public class AngelSoundActivity extends SDLActivity {
 
     private static final class Owner implements androidx.lifecycle.LifecycleOwner {
         private final LifecycleRegistry lifecycle = new LifecycleRegistry(this);
-        Owner() { lifecycle.setCurrentState(Lifecycle.State.INITIALIZED); }
+        Owner() { lifecycle.setCurrentState(Lifecycle.State.CREATED); }
         @Override public Lifecycle getLifecycle() { return lifecycle; }
-        void moveTo(Lifecycle.State state) { lifecycle.setCurrentState(state); }
     }
     private final Owner mOwner = new Owner();
     /* Instance-scoped: a stale callback from a destroyed Activity must not
@@ -118,35 +117,13 @@ public class AngelSoundActivity extends SDLActivity {
     }
 
     @Override
-    protected void onStart() {
-        super.onStart();
-        mOwner.moveTo(Lifecycle.State.STARTED);
-    }
-
-    @Override
     protected void onResume() {
         super.onResume();
-        mOwner.moveTo(Lifecycle.State.RESUMED);
-        /* The picker is not visible while this Activity is resumed.  Only
-         * clear the gate when no picker result is outstanding; otherwise a
-         * result delivered just after resume would be lost. */
-        if (!mPickerOpen) {
-            sPickerPending = false;
-        }
-    }
-
-    @Override
-    protected void onPause() {
-        mOwner.moveTo(Lifecycle.State.STARTED);
-        super.onPause();
-    }
-
-    @Override
-    protected void onStop() {
+        /* The picker is never visible while this Activity is resumed.  Clear
+         * the pending flag here as a safety net in case a ROM loses the SAF
+         * result callback; otherwise finish() would stay suppressed forever. */
         sPickerPending = false;
         mPickerOpen = false;
-        mOwner.moveTo(Lifecycle.State.CREATED);
-        super.onStop();
     }
 
     @Override
@@ -165,7 +142,6 @@ public class AngelSoundActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         nativeStop();
-        mOwner.moveTo(Lifecycle.State.DESTROYED);
         super.onDestroy();
     }
 

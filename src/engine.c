@@ -698,6 +698,12 @@ void engine_stop(void)
     memset(&g_app, 0, sizeof(g_app));
     g_created = false;
     g_paused = false;
+    /* Clear the stop request now that this engine instance is fully torn
+     * down, so a recreated Activity's fresh engine does not inherit a stale
+     * stop and exit on its first frame (the "background then return shows a
+     * dead window" failure). A stop that arrives before the *next*
+     * engine_create still takes effect because create does not clear it. */
+    g_stop_requested = false;
     if (g_push_lock != NULL) {
         SDL_DestroyMutex(g_push_lock);
         g_push_lock = NULL;
