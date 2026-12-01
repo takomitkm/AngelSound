@@ -7,6 +7,12 @@
  * while recording, recording refused while playing, Stop seals exactly once,
  * the stopped WAV is readable, and pause/resume failures preserve the
  * previous state via the fault-injection seams. */
+/* SDL picks the audio backend from SDL_AUDIODRIVER; set it before SDL_Init.
+ * setenv/putenv are not ISO C, so request the POSIX declaration on POSIX. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
