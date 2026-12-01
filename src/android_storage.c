@@ -359,6 +359,13 @@ bool android_request_microphone(void)
 {
     g_mic_ready = 0;
     g_mic_request++;
+    /* If the OS already grants it, complete synchronously: SDL's request does
+     * not call back when already granted, which would leave the engine
+     * waiting forever. */
+    if (android_permission_granted()) {
+        mic_callback(NULL, "android.permission.RECORD_AUDIO", true);
+        return true;
+    }
     return SDL_RequestAndroidPermission("android.permission.RECORD_AUDIO", mic_callback,
                                         NULL);
 }
