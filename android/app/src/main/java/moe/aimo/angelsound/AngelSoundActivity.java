@@ -40,11 +40,14 @@ public class AngelSoundActivity extends SDLActivity {
 
     private static final class Owner implements androidx.lifecycle.LifecycleOwner {
         private final LifecycleRegistry lifecycle = new LifecycleRegistry(this);
-        Owner() { lifecycle.setCurrentState(Lifecycle.State.CREATED); }
+        Owner() { lifecycle.setCurrentState(Lifecycle.State.INITIALIZED); }
         @Override public Lifecycle getLifecycle() { return lifecycle; }
+        void moveTo(Lifecycle.State state) { lifecycle.setCurrentState(state); }
     }
     private final Owner mOwner = new Owner();
-    private static volatile boolean sPickerPending;
+    /* Instance-scoped: a stale callback from a destroyed Activity must not
+     * suppress finish() on its replacement. */
+    private volatile boolean sPickerPending;
     private boolean mPickerOpen;
 
     @Override
@@ -77,7 +80,8 @@ public class AngelSoundActivity extends SDLActivity {
             Log.w(TAG, "persistable permission failed", e);
         }
         String value = uri.toString();
-        persistFolder(value);
+        /* Native is the single settings writer: it validates, persists and
+         * only then switches the active folder. */
         nativeSetFolder(value);
     }
 
@@ -114,22 +118,43 @@ public class AngelSoundActivity extends SDLActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        mOwner.moveTo(Lifecycle.State.STARTED);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
-        /* The picker is never visible while this Activity is resumed.  Clear
-         * the pending flag here as a safety net in case a ROM loses the SAF
-         * result callback; otherwise finish() would stay suppressed forever. */
+        mOwner.moveTo(Lifecycle.State.RESUMED);
+        /* The picker is not visible while this Activity is resumed.  Only
+         * clear the gate when no picker result is outstanding; otherwise a
+         * result delivered just after resume would be lost. */
+        if (!mPickerOpen) {
+            sPickerPending = false;
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        mOwner.moveTo(Lifecycle.State.STARTED);
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
         sPickerPending = false;
         mPickerOpen = false;
+        mOwner.moveTo(Lifecycle.State.CREATED);
+        super.onStop();
     }
 
     @Override
     public void finish() {
-        /* The ROM destroys this Activity around the SAF picker.  SDLActivity's
-         * SDLMain.run() calls finish() when the native loop exits, which marks
-         * the task as finished and prevents Android from recreating it; the
-         * user then lands on the launcher after picking a folder.  Keep the
-         * task alive while the picker is pending so recreation can happen. */
+        /* Keep the task alive while our own picker is outstanding so the
+         * result can still land; a stale result from a previous instance
+         * cannot reach this field because sPickerPending is per-instance.
+         * QUIT is otherwise honored: no unconditional suppression. */
         if (sPickerPending && !isFinishing()) {
             Log.i(TAG, "finish() suppressed while SAF picker is pending");
             return;
@@ -140,17 +165,8 @@ public class AngelSoundActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         nativeStop();
+        mOwner.moveTo(Lifecycle.State.DESTROYED);
         super.onDestroy();
-    }
-
-    private void persistFolder(String uri) {
-        try (java.io.FileOutputStream out =
-                     openFileOutput("settings.txt", android.content.Context.MODE_PRIVATE)) {
-            out.write(("recordings_dir=" + uri + "\n").getBytes("UTF-8"));
-            out.flush();
-        } catch (Exception e) {
-            Log.w(TAG, "persist folder failed", e);
-        }
     }
 
     private static native void nativeSetFolder(String uri);
@@ -308,50 +324,55 @@ public class AngelSoundActivity extends SDLActivity {
         if (tree == null) {
             return false;
         }
-        InputStream in = null;
-        OutputStream out = null;
+        Uri parent;
         try {
-            in = new java.io.FileInputStream(new File(srcPath));
-            Uri doc = findDocument(tree, name);
-            if (doc == null) {
-                doc = DocumentsContract.createDocument(getContentResolver(), tree,
-                        "audio/wav", name);
-            }
-            if (doc == null) {
+            parent = DocumentsContract.buildDocumentUriUsingTree(
+                    tree, DocumentsContract.getTreeDocumentId(tree));
+        } catch (Exception e) {
+            Log.w(TAG, "invalid SAF tree URI", e);
+            return false;
+        }
+        Uri created = null;
+        boolean ok = false;
+        /* try-with-resources folds close() errors into the result: a write
+         * is only successful when the output stream closes cleanly. */
+        try (InputStream in = new java.io.FileInputStream(new File(srcPath))) {
+            /* Never open a document found by display name: it may be an
+             * existing file from another client and "wt" would truncate it.
+             * Only this call's createDocument URI is written (A4). */
+            created = DocumentsContract.createDocument(
+                    getContentResolver(), parent, "audio/wav", name);
+            if (created == null) {
                 return false;
             }
-            try {
-                out = getContentResolver().openOutputStream(doc, "wt");
-            } catch (Exception e) {
-                out = getContentResolver().openOutputStream(doc);
+            try (OutputStream out = getContentResolver().openOutputStream(created, "w")) {
+                if (out == null) {
+                    return false;
+                }
+                byte[] buffer = new byte[8192];
+                int n;
+                while ((n = in.read(buffer)) > 0) {
+                    out.write(buffer, 0, n);
+                }
+                out.flush();
             }
-            if (out == null) {
-                return false;
-            }
-            byte[] buffer = new byte[8192];
-            int n;
-            while ((n = in.read(buffer)) > 0) {
-                out.write(buffer, 0, n);
-            }
-            out.flush();
-            return true;
+            ok = true;
         } catch (Exception e) {
             Log.w(TAG, "writeFromCache failed", e);
-            return false;
         } finally {
-            try {
-                if (in != null) {
-                    in.close();
+            if (!ok && created != null) {
+                /* Compensating delete only of the document we created in
+                 * this call; never delete by name. */
+                try {
+                    DocumentsContract.deleteDocument(getContentResolver(), created);
+                } catch (Exception ignored) {
+                    /* Keep a recovery hint in the log; the local staged file
+                     * is retained by the native side on failure. */
+                    Log.w(TAG, "could not remove incomplete SAF document " + created);
                 }
-            } catch (Exception ignored) {
-            }
-            try {
-                if (out != null) {
-                    out.close();
-                }
-            } catch (Exception ignored) {
             }
         }
+        return ok;
     }
 
     public boolean deleteDoc(String uriString, String name) {

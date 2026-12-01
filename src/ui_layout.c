@@ -70,7 +70,7 @@ int ui_visible_rows(void)
     return (int)(lr.h / ROW_H);
 }
 
-void ui_clamp_selection(UiModel *m)
+void ui_clamp_scroll(UiModel *m)
 {
     if (m->file_count == 0) {
         m->selected = -1;
@@ -91,12 +91,28 @@ void ui_clamp_selection(UiModel *m)
     if (m->scroll < 0) {
         m->scroll = 0;
     }
+}
+
+void ui_reveal_selection(UiModel *m)
+{
+    ui_clamp_scroll(m);
+    if (m->file_count <= 0) {
+        return;
+    }
+    int rows = ui_visible_rows();
     if (m->selected < m->scroll) {
         m->scroll = m->selected;
-    }
-    if (m->selected >= m->scroll + rows) {
+    } else if (m->selected >= m->scroll + rows) {
         m->scroll = m->selected - rows + 1;
     }
+}
+
+void ui_clamp_selection(UiModel *m)
+{
+    /* Renderer keeps the historic "reveal selection" behavior so the
+     * selected row stays visible; passive wheel/scroll uses
+     * ui_clamp_scroll() instead (D). */
+    ui_reveal_selection(m);
 }
 
 static void add_button(UiButton *buttons, int *count, float x, float y, float w,
@@ -123,6 +139,9 @@ int ui_layout_buttons(const UiModel *m, UiButton *buttons, int cap)
     int n = 0;
     bool has_sel = m->selected >= 0 && m->selected < m->file_count;
     AudioState st = m->audio_state;
+    /* A live take owns the engine: playback, device switching and folder
+     * changes are refused while recording (A1). */
+    bool rec_active = st == AUDIO_STATE_RECORDING;
 
     if (g_portrait) {
         float y = PORTRAIT_BTN_Y;
@@ -133,7 +152,7 @@ int ui_layout_buttons(const UiModel *m, UiButton *buttons, int cap)
                    st == AUDIO_STATE_RECORDING, 2, cap);
         y += PORTRAIT_BIG_H + PORTRAIT_GAP;
         add_button(buttons, &n, LIST_X, y, 210, PORTRAIT_BTN_H, "Play",
-                   UI_ACTION_PLAY, has_sel, 3, cap);
+                   UI_ACTION_PLAY, has_sel && !rec_active, 3, cap);
         add_button(buttons, &n, LIST_X + 210 + 12, y, 210, PORTRAIT_BTN_H, "Pause",
                    UI_ACTION_PAUSE, st == AUDIO_STATE_PLAYING, 3, cap);
         add_button(buttons, &n, LIST_X + 434 + 10, y, 244, PORTRAIT_BTN_H, "Resume",
@@ -146,10 +165,10 @@ int ui_layout_buttons(const UiModel *m, UiButton *buttons, int cap)
                    has_sel && st != AUDIO_STATE_RECORDING, 0, cap);
         y += PORTRAIT_BTN_H + PORTRAIT_GAP;
         add_button(buttons, &n, LIST_X, y, PORTRAIT_LIST_W, PORTRAIT_BTN_H,
-                   m->input_label, UI_ACTION_CYCLE_INPUT, true, 0, cap);
+                   m->input_label, UI_ACTION_CYCLE_INPUT, !rec_active, 0, cap);
         y += PORTRAIT_BTN_H + PORTRAIT_GAP;
         add_button(buttons, &n, LIST_X, y, PORTRAIT_COL, PORTRAIT_BTN_H, "Folder",
-                   UI_ACTION_CHOOSE_FOLDER, true, 0, cap);
+                   UI_ACTION_CHOOSE_FOLDER, !rec_active, 0, cap);
         add_button(buttons, &n, LIST_X + PORTRAIT_COL + PORTRAIT_GAP, y, PORTRAIT_COL,
                    PORTRAIT_BTN_H, "About", UI_ACTION_ABOUT, true, 0, cap);
         return n;
@@ -159,7 +178,8 @@ int ui_layout_buttons(const UiModel *m, UiButton *buttons, int cap)
                st == AUDIO_STATE_IDLE, 1, cap);
     add_button(buttons, &n, RIGHT_X + 144, 56, 128, 40, "Stop", UI_ACTION_STOP,
                st == AUDIO_STATE_RECORDING, 2, cap);
-    add_button(buttons, &n, RIGHT_X, 108, 84, 32, "Play", UI_ACTION_PLAY, has_sel, 3, cap);
+    add_button(buttons, &n, RIGHT_X, 108, 84, 32, "Play", UI_ACTION_PLAY,
+               has_sel && !rec_active, 3, cap);
     add_button(buttons, &n, RIGHT_X + 92, 108, 84, 32, "Pause", UI_ACTION_PAUSE,
                st == AUDIO_STATE_PLAYING, 3, cap);
     add_button(buttons, &n, RIGHT_X + 184, 108, 88, 32, "Resume", UI_ACTION_RESUME,
@@ -168,9 +188,9 @@ int ui_layout_buttons(const UiModel *m, UiButton *buttons, int cap)
     add_button(buttons, &n, RIGHT_X + 144, 152, 128, 32, "Delete", UI_ACTION_DELETE,
                has_sel && st != AUDIO_STATE_RECORDING, 0, cap);
     add_button(buttons, &n, RIGHT_X, 196, RIGHT_W, 32, m->input_label,
-               UI_ACTION_CYCLE_INPUT, true, 0, cap);
+               UI_ACTION_CYCLE_INPUT, !rec_active, 0, cap);
     add_button(buttons, &n, RIGHT_X, 240, 128, 32, "Folder", UI_ACTION_CHOOSE_FOLDER,
-               true, 0, cap);
+               !rec_active, 0, cap);
     add_button(buttons, &n, RIGHT_X + 144, 240, 128, 32, "About", UI_ACTION_ABOUT, true,
                0, cap);
     return n;

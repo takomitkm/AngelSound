@@ -129,7 +129,8 @@ int main(void)
     wav_audio_free(&a);
     remove(path);
 
-    /* WAVE_FORMAT_EXTENSIBLE with a PCM SubFormat (tag at fmt body + 24). */
+    /* WAVE_FORMAT_EXTENSIBLE with a PCM SubFormat (standard KSDATAFORMAT
+     * PCM GUID, previously the fixture left all but the first 2 bytes 0). */
     unsigned char ext[70];
     memset(ext, 0, sizeof(ext));
     memcpy(ext, "RIFF", 4);
@@ -146,7 +147,14 @@ int main(void)
     put16(ext + 36, 22); /* cbSize */
     put16(ext + 38, 16); /* valid bits */
     put32(ext + 40, 0);  /* channel mask */
-    put16(ext + 44, 1);  /* SubFormat GUID first two bytes = PCM */
+    /* KSDATAFORMAT_SUBTYPE_PCM = {00000001-0000-0010-8000-00AA00389B71} */
+    {
+        static const unsigned char pcm_guid[16] = {
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x00,
+            0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71
+        };
+        memcpy(ext + 44, pcm_guid, sizeof(pcm_guid));
+    }
     memcpy(ext + 60, "data", 4);
     put32(ext + 64, 2);
     ext[68] = 1;
@@ -259,6 +267,97 @@ int main(void)
     CHECK(!wl2.limit_reached);
     CHECK(wl2.data_bytes == UINT32_MAX - 36u);
     CHECK(wav_writer_close(&wl2));
+    remove(path);
+
+    /* Exclusive open (A2): a stale file at the staged path is never
+     * truncated. */
+    CHECK(write_bytes(path, (const unsigned char *)"keep", 4));
+    {
+        WavWriter wex;
+        char ex_err[256] = { 0 };
+        CHECK(!wav_writer_open_exclusive(&wex, path, 1, 44100, 16, false,
+                                         ex_err, sizeof(ex_err)));
+        CHECK(strstr(ex_err, "cannot create") != NULL);
+        FILE *f = fopen(path, "rb");
+        CHECK(f != NULL);
+        if (f != NULL) {
+            char buf[8] = { 0 };
+            CHECK(fread(buf, 1, 4, f) == 4);
+            CHECK(memcmp(buf, "keep", 4) == 0);
+            fclose(f);
+        }
+    }
+    remove(path);
+
+    /* A short write latches the error: a later successful write and the
+     * final close must not turn the damaged file into a saved take (A3). */
+    {
+        WavWriter wf;
+        CHECK(wav_writer_open(&wf, path, 1, 44100, 16, false, err, sizeof(err)));
+        wav_test_fail_next_write();
+        CHECK(!wav_writer_write(&wf, "abcd", 4));   /* short write */
+        CHECK(wf.write_failed);
+        CHECK(!wav_writer_write(&wf, "xy", 2));     /* later write refused */
+        CHECK(!wav_writer_close(&wf));              /* not a valid take */
+    }
+    remove(path);
+
+    /* C1: bytes beyond RIFF size are not audio even if present on disk. */
+    unsigned char outside[52];
+    memset(outside, 0, sizeof(outside));
+    memcpy(outside, "RIFF", 4);
+    put32(outside + 4, 36); /* RIFF ends at 44 */
+    memcpy(outside + 8, "WAVE", 4);
+    memcpy(outside + 12, "fmt ", 4);
+    put32(outside + 16, 16);
+    put16(outside + 20, 1);
+    put16(outside + 22, 1);
+    put32(outside + 24, 44100);
+    put32(outside + 28, 88200);
+    put16(outside + 32, 2);
+    put16(outside + 34, 16);
+    memcpy(outside + 36, "data", 4);
+    put32(outside + 40, 0);
+    outside[44] = 0x11; outside[45] = 0x22; /* outside RIFF */
+    outside[46] = 0x33; outside[47] = 0x44;
+    CHECK(write_bytes(path, outside, sizeof(outside)));
+    CHECK(wav_read(path, &a, err, sizeof(err)));
+    CHECK(a.data_bytes == 0); /* trailing bytes excluded */
+    wav_audio_free(&a);
+    remove(path);
+
+    /* C1: declared data length not frame-aligned is rejected. */
+    unsigned char unaligned[48];
+    memset(unaligned, 0, sizeof(unaligned));
+    memcpy(unaligned, "RIFF", 4);
+    put32(unaligned + 4, 40);
+    memcpy(unaligned + 8, "WAVE", 4);
+    memcpy(unaligned + 12, "fmt ", 4);
+    put32(unaligned + 16, 16);
+    put16(unaligned + 20, 1);
+    put16(unaligned + 22, 1);
+    put32(unaligned + 24, 44100);
+    put32(unaligned + 28, 88200);
+    put16(unaligned + 32, 2);
+    put16(unaligned + 34, 16);
+    memcpy(unaligned + 36, "data", 4);
+    put32(unaligned + 40, 3);
+    CHECK(write_bytes(path, unaligned, sizeof(unaligned)));
+    CHECK(!wav_read(path, &a, err, sizeof(err)));
+    remove(path);
+
+    /* C1: odd U8 data gets a RIFF pad byte on write (46-byte file). */
+    {
+        WavWriter wo;
+        CHECK(wav_writer_open(&wo, path, 1, 44100, 8, false, err, sizeof(err)));
+        CHECK(wav_writer_write(&wo, "Q", 1));
+        CHECK(wav_writer_close(&wo));
+        CHECK(file_size(path) == WAV_HEADER_SIZE + 2); /* data byte + RIFF pad */
+        WavAudio u8;
+        CHECK(wav_read(path, &u8, err, sizeof(err)));
+        CHECK(u8.data_bytes == 1);
+        wav_audio_free(&u8);
+    }
     remove(path);
 
     if (failures == 0) {

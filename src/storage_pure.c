@@ -26,6 +26,14 @@ size_t storage_parse_settings(const char *text, char *out, size_t cap)
     if (len == 0 || len >= cap) {
         return 0;
     }
+    /* Reject embedded NUL/control characters instead of silently truncating
+     * a path at a newline (B1).  A valid line has exactly one trailing
+     * newline (or EOF) and nothing but the path before it. */
+    for (size_t i = 0; i < len; i++) {
+        if ((unsigned char)value[i] < 0x20) {
+            return 0;
+        }
+    }
     memcpy(out, value, len);
     out[len] = '\0';
     return len;
@@ -33,7 +41,15 @@ size_t storage_parse_settings(const char *text, char *out, size_t cap)
 
 int storage_format_settings(const char *location, char *out, size_t cap)
 {
-    int len = snprintf(out, cap, "recordings_dir=%s\n", location != NULL ? location : "");
+    if (location == NULL || *location == '\0' || strchr(location, '\r') != NULL ||
+        strchr(location, '\n') != NULL || strchr(location, '\0') != NULL) {
+        return -1; /* refuse to write a value the parser cannot read back */
+    }
+    size_t need = strlen(location) + sizeof("recordings_dir=\n") - 1;
+    if (cap < need) {
+        return -1;
+    }
+    int len = snprintf(out, cap, "recordings_dir=%s\n", location);
     return len >= 0 && (size_t)len < cap ? len : -1;
 }
 

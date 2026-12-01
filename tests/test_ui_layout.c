@@ -73,8 +73,17 @@ int main(void)
     count = ui_layout_buttons(&m, buttons, UI_LAYOUT_CAP);
     CHECK(!find_button(buttons, count, UI_ACTION_RECORD)->enabled);
     CHECK(find_button(buttons, count, UI_ACTION_STOP)->enabled);
-    CHECK(find_button(buttons, count, UI_ACTION_PLAY)->enabled);
+    /* A live take owns the engine: playback, input switching and folder
+     * changes are all disabled while recording (A1). */
+    CHECK(!find_button(buttons, count, UI_ACTION_PLAY)->enabled);
+    CHECK(!find_button(buttons, count, UI_ACTION_PAUSE)->enabled);
+    CHECK(!find_button(buttons, count, UI_ACTION_RESUME)->enabled);
     CHECK(!find_button(buttons, count, UI_ACTION_DELETE)->enabled);
+    CHECK(!find_button(buttons, count, UI_ACTION_CYCLE_INPUT)->enabled);
+    CHECK(!find_button(buttons, count, UI_ACTION_CHOOSE_FOLDER)->enabled);
+    /* Browse/About stay usable while recording. */
+    CHECK(find_button(buttons, count, UI_ACTION_BROWSE)->enabled);
+    CHECK(find_button(buttons, count, UI_ACTION_ABOUT)->enabled);
 
     m.audio_state = AUDIO_STATE_PLAYING;
     count = ui_layout_buttons(&m, buttons, UI_LAYOUT_CAP);
@@ -127,6 +136,19 @@ int main(void)
     CHECK(m.scroll == 30 - ui_visible_rows());
     m.selected = 0;
     m.scroll = 10;
+    ui_clamp_selection(&m);
+    CHECK(m.scroll == 0);
+    /* D: passive scroll must not be pulled back to the selected row. */
+    m.selected = 0;
+    m.scroll = 10;
+    ui_clamp_scroll(&m);
+    CHECK(m.scroll == 10);
+    /* Active reveal still brings the selected row into view. */
+    m.selected = 29;
+    ui_reveal_selection(&m);
+    CHECK(m.scroll == 30 - ui_visible_rows());
+    m.scroll = 0;
+    m.selected = 0;
     ui_clamp_selection(&m);
     CHECK(m.scroll == 0);
     m.selected = 99;

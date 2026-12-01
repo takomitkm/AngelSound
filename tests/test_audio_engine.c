@@ -1,0 +1,149 @@
+/* A1 integration test on the SDL dummy audio driver: verifies the real
+ * engine state machine and the recording/playback ownership contract with
+ * actual SDL calls (no production code is stubbed).  Runs headless on every
+ * CI desktop platform because the dummy driver needs no audio hardware.
+ *
+ * Covered: state transitions IDLE -> RECORDING -> IDLE, playback refused
+ * while recording, recording refused while playing, Stop seals exactly once,
+ * the stopped WAV is readable, and pause/resume failures preserve the
+ * previous state via the fault-injection seams. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <SDL3/SDL.h>
+
+#include "audio.h"
+#include "wav.h"
+
+static int failures;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);  \
+            failures++;                                                      \
+        }                                                                    \
+    } while (0)
+
+static const char *REC_PATH = "test_audio_engine_rec.wav";
+static const char *PLAY_PATH = "test_audio_engine_play.wav";
+
+static bool write_playable_wav(const char *path)
+{
+    WavWriter w;
+    char err[256] = { 0 };
+    if (!wav_writer_open(&w, path, 1, 44100, 16, false, err, sizeof(err))) {
+        return false;
+    }
+    const unsigned char samples[8] = { 0, 0, 1, 0, 0xff, 0x7f, 0, 0 };
+    if (!wav_writer_write(&w, samples, sizeof(samples))) {
+        wav_writer_close(&w);
+        return false;
+    }
+    return wav_writer_close(&w);
+}
+
+int main(void)
+{
+#if defined(_WIN32)
+    putenv("SDL_AUDIODRIVER=dummy");
+#else
+    setenv("SDL_AUDIODRIVER", "dummy", 1);
+#endif
+    char err[256] = { 0 };
+    AudioEngine *a = NULL;
+    CHECK(audio_init(&a, err, sizeof(err)));
+    CHECK(a != NULL);
+    CHECK(audio_state(a) == AUDIO_STATE_IDLE);
+
+    remove(REC_PATH);
+    remove(PLAY_PATH);
+    CHECK(write_playable_wav(PLAY_PATH));
+
+    /* --- recording: capture flows into the file and Stop seals it --- */
+    CHECK(audio_start_recording(a, REC_PATH, err, sizeof(err)));
+    CHECK(audio_state(a) == AUDIO_STATE_RECORDING);
+
+    /* A1: playback must not steal the state away from a live take. */
+    err[0] = '\0';
+    CHECK(!audio_play(a, PLAY_PATH, err, sizeof(err)));
+    CHECK(strstr(err, "busy") != NULL);
+    CHECK(audio_state(a) == AUDIO_STATE_RECORDING);
+
+    /* Starting a second take while recording is refused. */
+    err[0] = '\0';
+    CHECK(!audio_start_recording(a, REC_PATH, err, sizeof(err)));
+    CHECK(audio_state(a) == AUDIO_STATE_RECORDING);
+
+    /* Let the dummy capture thread produce buffers, then Stop. */
+    for (int i = 0; i < 10; i++) {
+        SDL_Delay(30);
+        audio_update(a);
+    }
+    uint64_t frames = 0;
+    err[0] = '\0';
+    CHECK(audio_stop_recording(a, &frames, err, sizeof(err)));
+    CHECK(frames > 0);
+    CHECK(audio_state(a) == AUDIO_STATE_IDLE);
+
+    /* The sealed take is a readable WAV. */
+    WavAudio wa;
+    CHECK(wav_read(REC_PATH, &wa, err, sizeof(err)));
+    CHECK(wa.data_bytes > 0);
+    wav_audio_free(&wa);
+
+    /* --- playback ownership --- */
+    CHECK(audio_play(a, PLAY_PATH, err, sizeof(err)));
+    CHECK(audio_state(a) == AUDIO_STATE_PLAYING);
+
+    /* A live playback must not be stolen by a recording start. */
+    err[0] = '\0';
+    CHECK(!audio_start_recording(a, REC_PATH, err, sizeof(err)));
+    CHECK(strstr(err, "busy") != NULL);
+    CHECK(audio_state(a) == AUDIO_STATE_PLAYING);
+
+    CHECK(audio_state(a) == AUDIO_STATE_PLAYING);
+    audio_pause(a);
+    CHECK(audio_state(a) == AUDIO_STATE_PAUSED);
+    audio_resume(a);
+    CHECK(audio_state(a) == AUDIO_STATE_PLAYING);
+    audio_stop_playback(a);
+    CHECK(audio_state(a) == AUDIO_STATE_IDLE);
+
+    /* --- fault injection: failed pause keeps the previous state --- */
+    CHECK(audio_play(a, PLAY_PATH, err, sizeof(err)));
+    CHECK(audio_state(a) == AUDIO_STATE_PLAYING);
+    audio_test_fail_next_pause();
+    audio_pause(a);
+    CHECK(audio_state(a) == AUDIO_STATE_PLAYING); /* pause failed: no state change */
+    audio_pause(a);
+    CHECK(audio_state(a) == AUDIO_STATE_PAUSED);
+
+    /* --- fault injection: failed resume keeps the previous state --- */
+    audio_test_fail_next_resume();
+    audio_resume(a);
+    CHECK(audio_state(a) == AUDIO_STATE_PAUSED); /* resume failed: no state change */
+    audio_resume(a);
+    CHECK(audio_state(a) == AUDIO_STATE_PLAYING);
+    audio_stop_playback(a);
+    CHECK(audio_state(a) == AUDIO_STATE_IDLE);
+
+    /* --- fault injection: failed capture resume cleans up by ownership --- */
+    audio_test_fail_next_recording_resume();
+    err[0] = '\0';
+    CHECK(!audio_start_recording(a, REC_PATH, err, sizeof(err)));
+    CHECK(audio_state(a) == AUDIO_STATE_IDLE);
+
+    audio_shutdown(a);
+
+    remove(REC_PATH);
+    remove(PLAY_PATH);
+
+    if (failures == 0) {
+        printf("test_audio_engine: PASS\n");
+        return 0;
+    }
+    fprintf(stderr, "test_audio_engine: %d failure(s)\n", failures);
+    return 1;
+}

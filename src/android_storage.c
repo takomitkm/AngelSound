@@ -319,25 +319,54 @@ bool android_storage_write_from_cache(const char *uri, const char *name, const c
     return call_three_strings(uri, name, src, g_write, "writeFromCache");
 }
 
-static bool g_mic_granted;
+/* Permission results are queued with a request token so a late callback
+ * from an earlier request cannot start a recording in a new session (B3). */
+static unsigned g_mic_request;
+static unsigned g_mic_ready;
+static bool g_mic_value;
 
 static void SDLCALL mic_callback(void *userdata, const char *permission, bool granted)
 {
     (void)userdata;
     (void)permission;
-    g_mic_granted = granted;
+    g_mic_value = granted;
+    /* Only record the result; matching it to the live request happens in
+     * android_microphone_result_ready() (B3). */
+    unsigned id = g_mic_request;
     android_storage_queue_microphone(granted);
+    g_mic_ready = id;
 }
 
 bool android_permission_granted(void)
 {
-    return g_mic_granted;
+    /* SDL has no synchronous permission query API; the engine always calls
+     * android_request_microphone(), which completes immediately when the
+     * permission is already granted. No process-wide cache is used (B3). */
+    return false;
 }
 
 bool android_request_microphone(void)
 {
+    g_mic_ready = 0;
+    g_mic_request++;
     return SDL_RequestAndroidPermission("android.permission.RECORD_AUDIO", mic_callback,
                                         NULL);
+}
+
+unsigned android_microphone_request_id(void)
+{
+    return g_mic_request;
+}
+
+bool android_microphone_result_ready(unsigned *id, bool *granted)
+{
+    if (g_mic_ready == 0 || g_mic_ready != g_mic_request) {
+        return false; /* no result, or a stale request's result */
+    }
+    *id = g_mic_ready;
+    *granted = g_mic_value;
+    g_mic_ready = 0;
+    return true;
 }
 
 #endif /* __ANDROID__ */

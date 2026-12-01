@@ -67,6 +67,11 @@ UiRect ui_list_rect(void);
 float ui_row_height(void);
 int ui_visible_rows(void);
 void ui_clamp_selection(UiModel *m);
+/* Passive scroll: clamps scroll to the list range without forcing the
+ * selected row into view (D). */
+void ui_clamp_scroll(UiModel *m);
+/* Active reveal: called after keyboard/tap selection changes. */
+void ui_reveal_selection(UiModel *m);
 /* Portrait switches the canvas height and moves the buttons under the list. */
 void ui_set_portrait(bool portrait);
 bool ui_is_portrait(void);
