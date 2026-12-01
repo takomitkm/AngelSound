@@ -1,3 +1,8 @@
+/* POSIX APIs (fdopen/open) are not ISO C; request them before any header. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "wav.h"
 
 #include <stdarg.h>

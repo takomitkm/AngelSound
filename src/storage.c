@@ -1,3 +1,9 @@
+/* POSIX APIs (link/unlink/getpid/open) are not ISO C; request them before
+ * any header so the declarations are visible under -std=c11. */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include "storage.h"
 
 #include <SDL3/SDL.h>
