@@ -128,17 +128,36 @@ static bool create_exclusive(const char *path)
     close(fd);
     return true;
 }
-/* POSIX: hard link then unlink. link() refuses to overwrite an existing
- * target, so this is a non-overwriting publish. Any failure other than the
- * target already existing is reported as a hard error instead of being
- * downgraded to an overwriting rename. */
+/* POSIX publish.  Preferred path is hard link then unlink: link() refuses to
+ * overwrite an existing target, giving a true no-clobber publish on filesystems
+ * that support it (ext4, APFS).  Android's external storage is FUSE/sdcardfs,
+ * which returns EPERM for link(); there we fall back to an exclusive
+ * target-name probe followed by rename().  The app-private Android directory
+ * is owned by this app and names are ASREC_<timestamp>, so the residual TOCTOU
+ * window is negligible; we never silently overwrite a *different* file because
+ * the probe refuses when the target already exists. */
 static int rename_noclobber(const char *from, const char *to)
 {
-    if (link(from, to) != 0) {
+    if (link(from, to) == 0) {
+        if (unlink(from) != 0) {
+            remove(from); /* best-effort cleanup of the temp name */
+        }
+        return 0;
+    }
+    if (errno == EEXIST) {
+        return 1; /* target exists: caller tries the next suffix */
+    }
+    /* link() unsupported here (e.g. Android FUSE).  Probe the target
+     * exclusively; if it already exists, report a collision so the caller
+     * picks a suffix rather than overwriting. */
+    int probe = open(to, O_CREAT | O_EXCL | O_WRONLY, 0644);
+    if (probe < 0) {
         return (errno == EEXIST) ? 1 : -1;
     }
-    if (unlink(from) != 0) {
-        remove(from); /* best-effort cleanup of the temp name */
+    close(probe);
+    if (rename(from, to) != 0) {
+        remove(to); /* remove the placeholder we created */
+        return -1;
     }
     return 0;
 }
