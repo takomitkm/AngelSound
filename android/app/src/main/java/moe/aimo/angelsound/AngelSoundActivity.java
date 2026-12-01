@@ -161,6 +161,14 @@ public class AngelSoundActivity extends SDLActivity {
     private static native void nativeSetFolder(String uri);
     private static native void nativeStop();
 
+    /* Synchronous RECORD_AUDIO check for native. SDL_RequestAndroidPermission
+     * does not call back when the permission is already granted, so native
+     * uses this to decide whether a fresh request is even needed. */
+    public boolean isMicGranted() {
+        return checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+    }
+
     private static Uri tree(String value) {
         if (value == null || value.isEmpty()) {
             return null;

@@ -15,6 +15,7 @@ static jmethodID g_exists;
 static jmethodID g_read;
 static jmethodID g_write;
 static jmethodID g_delete;
+static jmethodID g_is_mic_granted;
 
 
 typedef struct {
@@ -55,6 +56,7 @@ static bool jni_ready(JNIEnv *env, jobject activity, JniCall *call)
                                       "Ljava/lang/String;)Z");
         g_delete = (*env)->GetMethodID(env, g_cls, "deleteDoc",
                                        "(Ljava/lang/String;Ljava/lang/String;)Z");
+        g_is_mic_granted = (*env)->GetMethodID(env, g_cls, "isMicGranted", "()Z");
     }
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionDescribe(env);
@@ -62,7 +64,7 @@ static bool jni_ready(JNIEnv *env, jobject activity, JniCall *call)
         return false;
     }
     call->ready = g_pick != NULL && g_list != NULL && g_exists != NULL && g_read != NULL &&
-                  g_write != NULL && g_delete != NULL;
+                  g_write != NULL && g_delete != NULL && g_is_mic_granted != NULL;
     return call->ready;
 }
 
@@ -324,17 +326,12 @@ bool android_storage_write_from_cache(const char *uri, const char *name, const c
 static unsigned g_mic_request;
 static unsigned g_mic_ready;
 static bool g_mic_value;
-/* Set once a request has come back granted; lets subsequent Record presses
- * start immediately instead of re-requesting (SDL has no synchronous query,
- * and a re-request while already granted does not reliably call back). */
-static bool g_mic_known_granted;
 
 static void SDLCALL mic_callback(void *userdata, const char *permission, bool granted)
 {
     (void)userdata;
     (void)permission;
     g_mic_value = granted;
-    g_mic_known_granted = granted;
     /* Only record the result; matching it to the live request happens in
      * android_microphone_result_ready() (B3). */
     unsigned id = g_mic_request;
@@ -344,7 +341,18 @@ static void SDLCALL mic_callback(void *userdata, const char *permission, bool gr
 
 bool android_permission_granted(void)
 {
-    return g_mic_known_granted;
+    /* Synchronous OS check via Java checkSelfPermission. SDL's
+     * RequestAndroidPermission does not call back when already granted, so a
+     * cached flag or re-request is unreliable; ask the OS directly each time
+     * (it is a cheap binder call, not a dialog). */
+    JniCall call;
+    if (!jni_begin(&call)) {
+        return false;
+    }
+    jboolean ok = (*call.env)->CallBooleanMethod(call.env, call.activity, g_is_mic_granted);
+    bool granted = !check_exception(call.env, "isMicGranted") && ok == JNI_TRUE;
+    jni_end(&call);
+    return granted;
 }
 
 bool android_request_microphone(void)
