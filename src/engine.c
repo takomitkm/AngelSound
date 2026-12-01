@@ -577,10 +577,13 @@ int engine_create(int width, int height)
     }
 
 #if defined(__ANDROID__)
-    /* Consume background transitions on the SDL thread without blocking the
-     * Java UI thread; our event watch finalizes the local take immediately
-     * (B2). */
-    SDL_SetHint(SDL_HINT_ANDROID_BLOCK_ON_PAUSE, "0");
+    /* Keep SDL's default block-on-pause behavior: SDL queues the enter-
+     * background event and then blocks the SDL thread while pausing audio.
+     * Our event watch finalizes the local take while the event is being
+     * queued (the documented place to do lifecycle work). Forcing
+     * BLOCK_ON_PAUSE=0 skips SDL's own audio pause and leaves the engine in
+     * an inconsistent state on return to foreground (observed: window renders
+     * but the activity never resumes). So do not override the hint. */
     int win_w = 1280;
     int win_h = 720;
     SDL_DisplayID display = SDL_GetPrimaryDisplay();
