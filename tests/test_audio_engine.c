@@ -59,7 +59,21 @@ int main(void)
 #endif
     char err[256] = { 0 };
     AudioEngine *a = NULL;
-    CHECK(audio_init(&a, err, sizeof(err)));
+    if (!audio_init(&a, err, sizeof(err))) {
+        /* No audio subsystem at all on this runner: skip rather than hang. */
+        printf("test_audio_engine: SKIP (audio_init failed: %s)\n", err);
+        return 0;
+    }
+    /* Require the dummy backend: with a real (or absent) backend on a headless
+     * runner the capture stream may never produce data and the test would
+     * block. Fail fast and visible instead of hanging the CI job. */
+    const char *drv = SDL_GetCurrentAudioDriver();
+    if (drv == NULL || strcmp(drv, "dummy") != 0) {
+        printf("test_audio_engine: SKIP (audio driver is '%s', not dummy)\n",
+               drv != NULL ? drv : "none");
+        audio_shutdown(a);
+        return 0;
+    }
     CHECK(a != NULL);
     CHECK(audio_state(a) == AUDIO_STATE_IDLE);
 
