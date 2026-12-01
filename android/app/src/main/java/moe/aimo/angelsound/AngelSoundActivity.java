@@ -104,12 +104,10 @@ public class AngelSoundActivity extends SDLActivity {
     }
 
     public void pickFolder() {
-        Log.i(TAG, "pickFolder called; launcher=" + (mFolderLauncher != null));
         runOnUiThread(() -> {
             try {
                 mPickerOpen = true;
                 sPickerPending = true;
-                Log.i(TAG, "launching SAF folder picker");
                 mFolderLauncher.launch(null);
             } catch (Exception e) {
                 Log.w(TAG, "folder launcher failed", e);
