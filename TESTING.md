@@ -136,3 +136,39 @@ EXCLUDED (with reason):
     headless runner). fix 0f95798 skips `audio_engine` on Windows with a visible
     message; the state machine stays covered on Linux/macOS and the Windows
     build is still gated by the desktop smoke run.
+
+## On-device validation (ZTE A2020U Pro, Android 10 / MyOS)
+
+Real-device testing (adb, `input tap`, file-system side effects since this
+ROM filters app logcat) surfaced four defects that neither clangd nor the
+dummy-audio CI could catch. Each was fixed and re-verified on the device:
+
+- **Publish failed on Android FUSE** (fix 90f0c94): hard `link()` returns
+  EPERM on `/sdcard/Android/data/...`, so every take stayed as an unpublished
+  `.angelsound-*.part` and never became `ASREC_*.wav`. Verified: the FUSE
+  directory rejects `ln`; after the fix the `.part` publishes to
+  `ASREC_20261201-*.wav` with a correct RIFF header (riff+8 == size,
+  data+44 == size).
+- **Dead window on return to foreground** (fix dba3ca6): `onDestroy` ->
+  `nativeStop` set `g_stop_requested`; a recreated Activity's fresh engine
+  inherited that stale stop and exited on its first frame, so returning from
+  Home showed a zombie window that never resumed. Clear `g_stop_requested` in
+  `engine_stop`; verified Home -> `am start` now resumes the activity.
+- **SAF picker never launched** (fix 9383024): the `ActivityResultRegistry`
+  only launches once its lifecycle owner reaches STARTED, but the owner stayed
+  at CREATED, so tapping Folder produced no `START` for DocumentsUI. Drive
+  the owner from `onStart`/`onResume`; verified Folder opens `PickActivity`.
+- **Record did nothing after the permission was granted** (fix 336cd22): with
+  no synchronous permission query, every Record re-requested and SDL does not
+  call back when already granted, leaving `permission_pending` stuck. Added a
+  Java `isMicGranted()` (`checkSelfPermission`) queried through JNI; verified
+  Record starts immediately when the OS already allows it.
+
+Verified on device: record (`.part` -> `ASREC`), WAV structure, Play while
+recording is refused (REC indicator persists), Stop seals once, pause/resume,
+delete with confirm, background finalize (record -> Home -> `ASREC` appears),
+SAF folder pick + `settings.txt` written with the tree URI. Not automatable on
+this ROM: the DocumentsUI "use this folder" confirm bar ignores `input tap`
+(a ROM picker quirk, not an app path); SAF write-from-cache was verified only
+at the settings/URI level here and remains a manual step on a picker that
+accepts the tap.
