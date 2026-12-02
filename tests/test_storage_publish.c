@@ -30,6 +30,12 @@ static int failures;
 static const char *DIR = "test_storage_publish_dir";
 static const char *NAME = "ASREC_pubtest.wav";
 
+/* Full path under DIR for filesystem checks. */
+static void dir_path(char *out, size_t cap, const char *name)
+{
+    snprintf(out, cap, "%s/%s", DIR, name);
+}
+
 static bool write_file(const char *path, const char *text)
 {
     FILE *f = fopen(path, "wb");
@@ -90,7 +96,9 @@ int main(void)
     CHECK(storage_commit_take(NAME, staged, final_name, sizeof(final_name), err,
                               sizeof(err)));
     CHECK(strcmp(final_name, NAME) == 0);
-    CHECK(file_has(NAME, "FIRST"));
+    char p1[640];
+    dir_path(p1, sizeof(p1), NAME);
+    CHECK(file_has(p1, "FIRST"));
 
     /* Second take with the same suggested name: the existing file must be
      * preserved and the new one published under a different (suffixed) name. */
@@ -100,8 +108,10 @@ int main(void)
     CHECK(storage_commit_take(NAME, staged, final2, sizeof(final2), err,
                               sizeof(err)));
     CHECK(strcmp(final2, NAME) != 0); /* got a suffix */
-    CHECK(file_has(NAME, "FIRST"));   /* original untouched */
-    CHECK(file_has(final2, "SECOND"));
+    char p2[640];
+    dir_path(p2, sizeof(p2), final2);
+    CHECK(file_has(p1, "FIRST"));   /* original untouched */
+    CHECK(file_has(p2, "SECOND"));
 
     /* Both are listed and distinct. */
     RecordList list;
@@ -117,11 +127,13 @@ int main(void)
     char final3[128];
     CHECK(!storage_commit_take("ASREC_missing.wav", "no_such_staged_file",
                                final3, sizeof(final3), err, sizeof(err)));
-    CHECK(file_size("ASREC_missing.wav") < 0); /* never created */
+    char p3[640];
+    dir_path(p3, sizeof(p3), "ASREC_missing.wav");
+    CHECK(file_size(p3) < 0); /* never created */
 
     /* cleanup */
-    SDL_RemovePath(NAME);
-    SDL_RemovePath(final2);
+    SDL_RemovePath(p1);
+    SDL_RemovePath(p2);
     SDL_RemovePath(DIR);
     storage_shutdown();
 
