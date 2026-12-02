@@ -49,7 +49,7 @@ Entry points: CTest `test_*` executables + `AngelSound --smoke` in CI.
 | FM-24 | Same-name overwrite / active or failed take exposed to the scan / write probe clobbers a real file | data loss | takes record into an exclusive `.angelsound-*.part` staging name (never matches the scan) and publish via a non-overwriting primitive; `test_wav` asserts exclusive open refuses an existing file and leaves it intact. The write probe now uses an exclusive process-unique name. | `test_wav` (exclusive open) + code; real cross-instance race needs a device | 
 | FM-25 | Read/write failure reported as Saved; tail packet lost; double sealing | false success / data loss | WAV writer latches the first short write (`wav_test_fail_next_write`); a later write and the final close cannot turn it into success (`test_wav`). Stop/quit/background/teardown share one `finalize_take()`. | `test_wav` (latched write) + code; real SDL tail-packet needs a device |
 | FM-26 | WAV reader trusts declared sizes past the RIFF container / misaligned frames / bad extensible GUID | crash / wrong audio | `test_wav`: bytes beyond RIFF size excluded, non-frame-aligned data rejected, odd U8 data padded on write, standard PCM GUID required for extensible. | `test_wav` |
-| FM-27 | Unbounded playback queue for a large take | memory blow-up | playback is fed in bounded chunks from `audio_update` with explicit flush/EOF (C2). | `test_audio_engine` (dummy) covers state; large-file bound needs a device |
+| FM-27 | Unbounded playback queue for a large take | memory blow-up | playback streams from disk via `WavReader` in bounded 64 KiB chunks (`audio_update`), never loading the whole data chunk; `test_wav` builds a 600 MiB sparse WAV, asserts `wav_read` rejects it (in-memory size cap) while `wav_reader_open` + chunked reads succeed and stay frame-aligned. | `test_wav` (sparse) + `test_audio_engine` (dummy) for state |
 | FM-28 | Delete by truncated name / directory listed as a take / deleting B stops A | wrong file deleted | `RecordList` carries display name + stable key; delete/play/remove use the key; scan filters to regular files. `test_recordlist` covers same-name/different-key find/remove. | `test_recordlist` + code |
 | FM-29 | Folder pick result dropped (first poll clears pending) / settings save failure swaps the path anyway / newline truncates a path | wrong folder / lost setting | request-id state machine, persist-before-switch, cancel≠error; CR/LF/NUL rejected. `test_storage_pure` covers newline rejection. | `test_storage_pure` + code |
 
@@ -176,3 +176,27 @@ record writes a private-cache `.angelsound-*.part` -> Stop commits it through
 PCM mono 44100/16, riff+8 == size, data+44 == size) lands in the SAF folder ->
 the list shows it -> force-stop + relaunch keeps the SAF URI in `settings.txt`
 and the take in the list.
+
+## Post-merge follow-ups (2026-12-02)
+
+Two items from the plan's scope section that were still open after the first
+merge are now done:
+
+- **C1/C2 streaming playback**: `wav_read` loaded the whole data chunk and
+  rejected anything over 512 MiB, while the writer allowed up to ~4 GiB — a
+  long take could be saved but never played. Added `WavReader`
+  (`wav_reader_open/read/close`) which parses the container and hands out PCM
+  in whole-frame chunks; `audio_play`/`audio_update` stream from disk. Verified
+  by the 600 MiB sparse-file case in `test_wav` on all three desktop CI
+  platforms.
+- **Manifest cleanup**: removed `READ/WRITE_EXTERNAL_STORAGE` and
+  `requestLegacyExternalStorage`. No code path used them; the default Android
+  directory is the app-specific external dir (no permission) and SAF covers
+  user-chosen folders; the legacy flag is ignored under scoped storage on
+  targetSdk 35. README now documents the Android directory and SAF behaviour.
+
+Still NOT verified (needs hardware/environments this session did not have):
+desktop three-platform real UI interaction (real Folder dialog, real
+mic/speaker, real wheel/touch), USB microphone hot-plug, Android 11 and 15
+provider behaviour, two-instance same-directory collision, and the SAF test
+provider failure matrix.
