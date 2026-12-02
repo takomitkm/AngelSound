@@ -1,8 +1,20 @@
+/* POSIX fseeko for 64-bit offsets under -std=c11 (not ISO C). */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "wav.h"
+
+/* 64-bit file positioning for the sparse-file test (Windows long is 32-bit). */
+#if defined(_WIN32)
+#define TEST_FSEEK(fp, off, whence) _fseeki64((fp), (long long)(off), (whence))
+#else
+#define TEST_FSEEK(fp, off, whence) fseeko((fp), (off_t)(off), (whence))
+#endif
 
 static int failures;
 
@@ -357,6 +369,49 @@ int main(void)
         CHECK(wav_read(path, &u8, err, sizeof(err)));
         CHECK(u8.data_bytes == 1);
         wav_audio_free(&u8);
+    }
+    remove(path);
+
+    /* C1/C2: streaming reader reads a large sparse file in bounded chunks
+     * without loading it into memory. Build a 600 MiB (over the old 512 MiB
+     * in-memory cap) sparse WAV: 44-byte header + ftruncate to data size. */
+    {
+        const uint64_t big_data = 600ull * 1024 * 1024;
+        WavWriter bw;
+        CHECK(wav_writer_open(&bw, path, 1, 44100, 16, false, err, sizeof(err)));
+        CHECK(wav_writer_close(&bw)); /* 44-byte header, data_bytes=0 */
+        /* Rewrite header to declare big_data and pad the file with a hole. */
+        FILE *f = fopen(path, "r+b");
+        CHECK(f != NULL);
+        if (f != NULL) {
+            unsigned char hdr[WAV_HEADER_SIZE];
+            wav_format_header(hdr, (uint32_t)big_data, 1, 44100, 16, false);
+            CHECK(fseek(f, 0, SEEK_SET) == 0);
+            CHECK(fwrite(hdr, 1, WAV_HEADER_SIZE, f) == WAV_HEADER_SIZE);
+            CHECK(TEST_FSEEK(f, (uint64_t)WAV_HEADER_SIZE + big_data - 1, SEEK_SET) == 0);
+            CHECK(fputc(0, f) != EOF);
+            fclose(f);
+        }
+        /* The in-memory reader rejects it (size cap) ... */
+        WavAudio big;
+        CHECK(!wav_read(path, &big, err, sizeof(err)));
+        /* ... but the streaming reader opens it and hands out whole frames. */
+        WavReader sr;
+        CHECK(wav_reader_open(&sr, path, err, sizeof(err)));
+        CHECK(sr.data_bytes == big_data);
+        CHECK(sr.block_align == 2);
+        unsigned char buf[4096];
+        int n = wav_reader_read(&sr, buf, sizeof(buf));
+        CHECK(n == (int)sizeof(buf)); /* whole frames, chunk-sized */
+        uint64_t total = (uint64_t)n;
+        while ((n = wav_reader_read(&sr, buf, sizeof(buf))) > 0) {
+            total += (uint64_t)n;
+            if (total > 8ull * 1024 * 1024) {
+                break; /* sample the stream; don't read 600 MiB in a unit test */
+            }
+        }
+        CHECK(total % 2 == 0); /* frame-aligned throughout */
+        wav_reader_close(&sr);
     }
     remove(path);
 

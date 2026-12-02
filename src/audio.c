@@ -24,12 +24,13 @@ struct AudioEngine {
 
     SDL_AudioDeviceID play_dev;
     SDL_AudioStream *play_stream;
-    /* C2: playback data is fed in bounded chunks from audio_update(). */
-    uint8_t *play_data;
-    size_t play_bytes;
-    size_t play_pos;
-    size_t play_frame_bytes;
+    /* C1/C2: playback streams from the file in bounded chunks via a
+     * WavReader instead of loading the whole data chunk into memory. */
+    WavReader play_reader;
+    bool play_reader_open;
+    bool play_eof;
     bool play_flushed;
+    size_t play_frame_bytes;
 
     AudioState state;
     /* First capture error (SDL stream error or WAV write failure) is latched;
@@ -94,10 +95,11 @@ static void close_playback(AudioEngine *a)
         SDL_CloseAudioDevice(a->play_dev);
         a->play_dev = 0;
     }
-    free(a->play_data);
-    a->play_data = NULL;
-    a->play_bytes = 0;
-    a->play_pos = 0;
+    if (a->play_reader_open) {
+        wav_reader_close(&a->play_reader);
+        a->play_reader_open = false;
+    }
+    a->play_eof = false;
     a->play_flushed = false;
     a->state = AUDIO_STATE_IDLE;
 }
@@ -378,18 +380,19 @@ bool audio_stop_recording(AudioEngine *a, uint64_t *frames, char *err, size_t er
     return ok && !a->rec_write_failed;
 }
 
-static SDL_AudioFormat wav_format_to_sdl(const WavAudio *wa, char *err, size_t errcap)
+static SDL_AudioFormat wav_format_to_sdl_reader(const WavReader *r, char *err,
+                                                size_t errcap)
 {
-    if (wa->bits_per_sample == 8) {
+    if (r->bits_per_sample == 8) {
         return SDL_AUDIO_U8;
     }
-    if (wa->bits_per_sample == 16) {
+    if (r->bits_per_sample == 16) {
         return SDL_AUDIO_S16LE;
     }
-    if (wa->bits_per_sample == 32) {
-        return wa->is_float ? SDL_AUDIO_F32LE : SDL_AUDIO_S32LE;
+    if (r->bits_per_sample == 32) {
+        return r->is_float ? SDL_AUDIO_F32LE : SDL_AUDIO_S32LE;
     }
-    snprintf(err, errcap, "unsupported sample width %u", wa->bits_per_sample);
+    snprintf(err, errcap, "unsupported sample width %u", r->bits_per_sample);
     return 0;
 }
 
@@ -403,31 +406,31 @@ bool audio_play(AudioEngine *a, const char *path, char *err, size_t errcap)
                    : a->state == AUDIO_STATE_PLAYING ? "playing" : "paused");
         return false;
     }
-    WavAudio wa;
-    if (!wav_read(path, &wa, err, errcap)) {
+    WavReader reader;
+    if (!wav_reader_open(&reader, path, err, errcap)) {
         return false;
     }
-    SDL_AudioFormat src_fmt = wav_format_to_sdl(&wa, err, errcap);
+    SDL_AudioFormat src_fmt = wav_format_to_sdl_reader(&reader, err, errcap);
     if (src_fmt == 0) {
-        wav_audio_free(&wa);
+        wav_reader_close(&reader);
         return false;
     }
     SDL_AudioSpec src;
     src.format = src_fmt;
-    src.channels = wa.channels;
-    src.freq = (int)wa.sample_rate;
+    src.channels = reader.channels;
+    src.freq = (int)reader.sample_rate;
 
     SDL_AudioDeviceID dev = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
     if (dev == 0) {
         snprintf(err, errcap, "open playback device: %s", SDL_GetError());
-        wav_audio_free(&wa);
+        wav_reader_close(&reader);
         return false;
     }
     SDL_AudioSpec dst;
     if (!SDL_GetAudioDeviceFormat(dev, &dst, NULL)) {
         snprintf(err, errcap, "playback device format: %s", SDL_GetError());
         SDL_CloseAudioDevice(dev);
-        wav_audio_free(&wa);
+        wav_reader_close(&reader);
         return false;
     }
 
@@ -435,24 +438,23 @@ bool audio_play(AudioEngine *a, const char *path, char *err, size_t errcap)
     if (stream == NULL) {
         snprintf(err, errcap, "create playback stream: %s", SDL_GetError());
         SDL_CloseAudioDevice(dev);
-        wav_audio_free(&wa);
+        wav_reader_close(&reader);
         return false;
     }
-    /* Feed in bounded chunks from audio_update instead of queueing the
-     * entire (possibly 512 MiB) file at once (C2). */
-    a->play_data = wa.data;
-    a->play_bytes = wa.data_bytes;
-    a->play_pos = 0;
-    a->play_frame_bytes = (size_t)src.channels * (wa.bits_per_sample / 8);
-    wa.data = NULL; /* ownership moved to the engine */
+    /* Feed in bounded chunks from audio_update by reading the file as we go
+     * (C1/C2), so a take larger than RAM still plays. */
+    a->play_reader = reader;
+    a->play_reader_open = true;
+    a->play_eof = false;
+    a->play_flushed = false;
+    a->play_frame_bytes = (size_t)reader.channels * (reader.bits_per_sample / 8);
 
     if (!SDL_BindAudioStream(dev, stream)) {
         snprintf(err, errcap, "bind playback stream: %s", SDL_GetError());
         SDL_DestroyAudioStream(stream);
         SDL_CloseAudioDevice(dev);
-        free(a->play_data);
-        a->play_data = NULL;
-        a->play_bytes = 0;
+        wav_reader_close(&a->play_reader);
+        a->play_reader_open = false;
         return false;
     }
     if (!SDL_ResumeAudioDevice(dev)) {
@@ -462,9 +464,8 @@ bool audio_play(AudioEngine *a, const char *path, char *err, size_t errcap)
         SDL_UnbindAudioStream(stream);
         SDL_DestroyAudioStream(stream);
         SDL_CloseAudioDevice(dev);
-        free(a->play_data);
-        a->play_data = NULL;
-        a->play_bytes = 0;
+        wav_reader_close(&a->play_reader);
+        a->play_reader_open = false;
         return false;
     }
 
@@ -514,33 +515,39 @@ void audio_update(AudioEngine *a)
     if (a->state == AUDIO_STATE_RECORDING) {
         pump_recording(a);
     } else if (a->state == AUDIO_STATE_PLAYING && a->play_stream != NULL) {
-        /* Feed at most one bounded chunk per frame, keeping the SDL queue
-         * small even for a 512 MiB take (C2). */
+        /* Read the file in bounded chunks as we go, keeping the SDL queue
+         * small and RAM flat regardless of take size (C1/C2). */
         const size_t chunk = 64u * 1024u;
-        if (a->play_pos < a->play_bytes) {
-            size_t remaining = a->play_bytes - a->play_pos;
-            size_t want = remaining < chunk ? remaining : chunk;
-            /* Always hand SDL whole frames. */
-            want -= want % a->play_frame_bytes;
-            if (want > 0 && SDL_GetAudioStreamQueued(a->play_stream) < (int)(chunk * 2)) {
-                if (!SDL_PutAudioStreamData(a->play_stream, a->play_data + a->play_pos,
-                                            (int)want)) {
+        if (!a->play_eof) {
+            if (SDL_GetAudioStreamQueued(a->play_stream) < (int)(chunk * 2)) {
+                uint8_t buf[64 * 1024];
+                int got = wav_reader_read(&a->play_reader, buf, chunk);
+                if (got < 0) {
+                    close_playback(a); /* read error: stop, do not fake EOF */
+                    return;
+                }
+                if (got == 0) {
+                    a->play_eof = true; /* end of data */
+                } else if (!SDL_PutAudioStreamData(a->play_stream, buf, got)) {
                     close_playback(a);
                     return;
                 }
-                a->play_pos += want;
             }
-        } else if (!a->play_flushed) {
-            /* All data queued: mark EOF so SDL drains the final period. */
-            if (!SDL_FlushAudioStream(a->play_stream)) {
+        } else {
+            if (!a->play_flushed) {
+                /* Data exhausted: flush so SDL emits the final converted
+                 * frames, then wait for the queue to drain before closing. */
+                if (!SDL_FlushAudioStream(a->play_stream)) {
+                    close_playback(a);
+                    return;
+                }
+                a->play_flushed = true;
+            } else if (SDL_GetAudioStreamQueued(a->play_stream) <= 0) {
+                /* Queue drained after flush: SDL has handed everything to the
+                 * backend. Hardware may still be playing the last period; we
+                 * only promise delivery of the final period. */
                 close_playback(a);
-                return;
             }
-            a->play_flushed = true;
-        } else if (SDL_GetAudioStreamQueued(a->play_stream) <= 0) {
-            /* Queued == 0 after Flush means the stream handed everything to
-             * the backend; hardware may still be playing the last period. */
-            close_playback(a);
         }
     }
 }

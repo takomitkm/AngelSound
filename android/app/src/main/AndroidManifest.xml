@@ -11,20 +11,17 @@
         android:required="false" />
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <!-- Fallback storage for ROMs where the SAF picker never delivers its
-         result: the app writes recordings into the public Music folder. -->
-    <uses-permission
-        android:name="android.permission.READ_EXTERNAL_STORAGE"
-        android:maxSdkVersion="32" />
-    <uses-permission
-        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="29" />
+    <!-- Storage: recordings go to the app-specific external dir
+         (getExternalFilesDir via SDL_GetAndroidExternalStoragePath), which
+         needs no permission, or to a user-picked SAF tree. The old
+         READ/WRITE_EXTERNAL_STORAGE + requestLegacyExternalStorage fallback
+         was never reachable on targetSdk 35 (scoped storage ignores the legacy
+         flag on Android 11+) and no code path used it, so it is removed. -->
 
     <application
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="false"
-        android:requestLegacyExternalStorage="true"
         android:theme="@style/AppTheme"
         android:enableOnBackInvokedCallback="false"
         android:hardwareAccelerated="true">

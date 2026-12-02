@@ -10,7 +10,11 @@
 - 录音：直接使用**麦克风的原生格式**（采样率、声道、位深随设备；不重采样、不转格式），
   保存为 WAV（8/16/32-bit PCM 或 32-bit float）
 - 录音目录：默认 `~/Music/AngelSound`，可用界面 **Folder** 改；设置保存在 SDL 首选项目录的
-  `settings.txt`（`ANGELSOUND_DIR` 环境变量可覆盖）
+  `settings.txt`（`ANGELSOUND_DIR` 环境变量可覆盖，仅对本次运行生效、不回写设置）
+- Android 的目录不同：默认是应用专属外部目录
+  `Android/data/moe.aimo.angelsound/files/AngelSound`（退到应用内部目录），不需要存储权限；
+  也可以用 **Folder** 选一个 SAF 目录（如 `Download/xxx`），录音会先写应用私有缓存、停止后
+  再提交到该 SAF 目录。取消选择不会改变当前目录。
 - 文件列表：启动时扫描录音目录内的 `ASREC_*.wav`
 - 播放 / 暂停 / 继续 / 删除
 - 输入设备选择（SDL3 枚举，循环切换）
@@ -102,6 +106,7 @@ tests/        test_wav、test_practice（ctest）
 
 - 录音格式随麦克风设备走（原版固定 8-bit / 11.025 kHz 单声道），不做转换。
 - 录音目录默认在 `Music/AngelSound`，可通过 Folder 选择；原版固定在工作目录。
+  Android 上默认是应用专属目录，也可通过 Folder 选 SAF 目录（见上）。
 - 列表会扫描已有录音，而不是只列本次会话新录的文件。
 - “录好辣”等弹窗改成底部状态提示；“删除”改为真正的确认框。
 - Windows 专用按钮（CMD / 录音设置 / 附件目录）没有照搬，改为跨平台的“打开录音目录”。

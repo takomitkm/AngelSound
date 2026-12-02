@@ -414,3 +414,172 @@ void wav_audio_free(WavAudio *a)
         memset(a, 0, sizeof(*a));
     }
 }
+
+/* Parse the container up to the point where a streaming reader can start.
+ * Shared shape with wav_read but leaves the file positioned at data_off and
+ * never allocates the PCM.  Rejects the same malformed cases. */
+static bool parse_for_stream(FILE *fp, const char *path, uint64_t file_size,
+                             uint16_t *out_channels, uint32_t *out_rate,
+                             uint16_t *out_bits, bool *out_is_float,
+                             uint64_t *out_data_off, uint64_t *out_data_bytes,
+                             char *err, size_t errcap)
+{
+    uint8_t head[12];
+    if (fseek(fp, 0, SEEK_SET) != 0 || fread(head, 1, 12, fp) != 12 ||
+        memcmp(head, "RIFF", 4) != 0 || memcmp(head + 8, "WAVE", 4) != 0) {
+        set_err(err, errcap, "'%s' is not a WAV file", path);
+        return false;
+    }
+    uint64_t riff_end = 8u + (uint64_t)get_u32(head + 4);
+    uint64_t container_end = riff_end < file_size ? riff_end : file_size;
+    if (container_end < 12) {
+        set_err(err, errcap, "'%s' has an invalid RIFF size", path);
+        return false;
+    }
+
+    uint16_t tag = 1, channels = 0, bits = 0;
+    uint32_t rate = 0;
+    uint64_t data_off = 0, data_bytes = 0;
+    bool have_fmt = false, have_data = false, data_truncated = false;
+
+    uint64_t off = 12;
+    while (off + 8 <= container_end) {
+        uint8_t chunk_head[8];
+        if (fseek(fp, (long)off, SEEK_SET) != 0 ||
+            fread(chunk_head, 1, 8, fp) != 8) {
+            break;
+        }
+        uint32_t declared = get_u32(chunk_head + 4);
+        uint64_t body = off + 8;
+        if ((uint64_t)declared > container_end - body) {
+            declared = (uint32_t)(container_end - body);
+            data_truncated = true;
+        }
+        if (memcmp(chunk_head, "fmt ", 4) == 0 && declared >= 16) {
+            uint8_t fmt[40];
+            size_t want = declared < sizeof(fmt) ? (size_t)declared : sizeof(fmt);
+            if (fread(fmt, 1, want, fp) != want) {
+                break;
+            }
+            tag = get_u16(fmt);
+            channels = get_u16(fmt + 2);
+            rate = get_u32(fmt + 4);
+            bits = get_u16(fmt + 14);
+            if (tag == 0xFFFE) {
+                if (declared < 40 ||
+                    get_u16(fmt + 16) != 22 ||
+                    memcmp(fmt + 24, "\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71",
+                           16) != 0) {
+                    set_err(err, errcap, "'%s' has an unsupported extensible fmt chunk", path);
+                    return false;
+                }
+                tag = get_u16(fmt + 24);
+            }
+            have_fmt = true;
+        } else if (memcmp(chunk_head, "data", 4) == 0) {
+            data_off = body;
+            data_bytes = declared;
+            have_data = true;
+        }
+        off = body + declared + (declared & 1u);
+    }
+
+    if (!have_fmt || !have_data) {
+        set_err(err, errcap, "'%s' has no fmt/data chunk", path);
+        return false;
+    }
+    bool is_float = tag == 3;
+    if ((tag != 1 && tag != 3) || (is_float && bits != 32) ||
+        (!is_float && bits != 8 && bits != 16 && bits != 32) ||
+        channels < 1 || channels > 8 || rate < 1 || rate > 384000) {
+        set_err(err, errcap, "'%s' uses an unsupported WAV format", path);
+        return false;
+    }
+    uint32_t block_align = (uint32_t)channels * (bits / 8);
+    if (block_align == 0) {
+        set_err(err, errcap, "'%s' has an invalid block alignment", path);
+        return false;
+    }
+    if (data_truncated) {
+        data_bytes -= data_bytes % block_align;
+    } else if (data_bytes % block_align != 0) {
+        set_err(err, errcap, "'%s' has a non-frame-aligned data chunk", path);
+        return false;
+    }
+
+    *out_channels = channels;
+    *out_rate = rate;
+    *out_bits = bits;
+    *out_is_float = is_float;
+    *out_data_off = data_off;
+    *out_data_bytes = data_bytes;
+    return true;
+}
+
+bool wav_reader_open(WavReader *r, const char *path, char *err, size_t errcap)
+{
+    memset(r, 0, sizeof(*r));
+    FILE *fp = wav_open_utf8(path, "rb");
+    if (fp == NULL) {
+        set_err(err, errcap, "cannot open '%s'", path);
+        return false;
+    }
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        set_err(err, errcap, "cannot seek '%s'", path);
+        fclose(fp);
+        return false;
+    }
+    long file_size_long = ftell(fp);
+    if (file_size_long < 44) {
+        set_err(err, errcap, "'%s' is not a WAV file", path);
+        fclose(fp);
+        return false;
+    }
+    if (!parse_for_stream(fp, path, (uint64_t)file_size_long, &r->channels,
+                          &r->sample_rate, &r->bits_per_sample, &r->is_float,
+                          &r->data_off, &r->data_bytes, err, errcap)) {
+        fclose(fp);
+        return false;
+    }
+    r->fp = fp;
+    r->data_read = 0;
+    r->block_align = (uint32_t)r->channels * (r->bits_per_sample / 8);
+    if (fseek(fp, (long)r->data_off, SEEK_SET) != 0) {
+        set_err(err, errcap, "cannot seek to data in '%s'", path);
+        fclose(fp);
+        r->fp = NULL;
+        return false;
+    }
+    return true;
+}
+
+int wav_reader_read(WavReader *r, void *buf, size_t cap)
+{
+    if (r == NULL || r->fp == NULL || buf == NULL) {
+        return -1;
+    }
+    if (r->data_read >= r->data_bytes) {
+        return 0; /* EOF */
+    }
+    uint64_t remaining = r->data_bytes - r->data_read;
+    size_t want = (uint64_t)cap < remaining ? cap : (size_t)remaining;
+    /* Whole frames only. */
+    want -= want % r->block_align;
+    if (want == 0) {
+        return 0;
+    }
+    size_t got = fread(buf, 1, want, r->fp);
+    if (got != want) {
+        return -1;
+    }
+    r->data_read += got;
+    return (int)got;
+}
+
+void wav_reader_close(WavReader *r)
+{
+    if (r != NULL && r->fp != NULL) {
+        fclose(r->fp);
+        r->fp = NULL;
+    }
+}
