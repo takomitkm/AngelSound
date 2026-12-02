@@ -58,6 +58,8 @@ Entry points: CTest `test_*` executables + `AngelSound --smoke` in CI.
 | FM-28 | Delete by truncated name / directory listed as a take / deleting B stops A | wrong file deleted | `RecordList` carries display name + stable key; delete/play/remove use the key; scan filters to regular files. `test_recordlist` covers same-name/different-key find/remove. | `test_recordlist` + code |
 | FM-29 | Folder pick result dropped (first poll clears pending) / settings save failure swaps the path anyway / newline truncates a path | wrong folder / lost setting | request-id state machine, persist-before-switch, cancel≠error; CR/LF/NUL rejected. `test_storage_pure` covers newline rejection. | `test_storage_pure` + code |
 | FM-30 | First take into an empty folder crashes the renderer | crash (SIGSEGV) | the display-name view is only allocated when the list grows; `finalize_take` added the take to the list without rebuilding it, so the next frame rendered `file_count=1` with `files==NULL` and dereferenced it (on-device: `ui_render+568`, fault addr 0x0, Android 13). Fix: `sync_name_view()` runs after any list mutation, and `ui_list_row_range()` returns an empty range for a NULL view / clamps to the real count. | `test_ui_layout` (NULL view, normal slice, scroll past end) + on-device |
+| FM-31 | SAF playback leaves a full-size copy in the private cache | storage leak | a SAF take is copied into the app cache (`play-<name>`) because the player needs a real path, and nothing removed it: every played take left a duplicate, including after the take was deleted. Fix: `storage_release_playback()` drops the copy when playback ends / is stopped / the take is deleted / the app backgrounds / the engine tears down, and a failed play drops the copy it made. The cache name comes from `storage_playback_cache_name()` so build and delete agree. | `test_storage_pure` (cache name shape, distinctness, short buffer refused) + code |
+| FM-32 | Two SAF takes with the same display name are indistinguishable | wrong file played/deleted | takes were keyed by display name; `listWavs()` now returns `[display, id, ...]` pairs, the list keys by document id, and `findDocument()` matches an id or a display name. Playback resolves by id but names the cache file after the display name (an id contains '/' and ':'). | `test_recordlist` (doc-id keys, same-name takes distinct) + code |
 
 EXCLUDED (with reason):
 - Real microphone capture / actual WAV byte content from device: CI uses dummy
@@ -77,6 +79,10 @@ EXCLUDED (with reason):
 - `finalize_take` seals and commits a take exactly once (Stop/quit/background).
 - `storage_commit_take` never overwrites an existing target: it either returns
   a fresh (possibly suffixed) name or fails and leaves the staged file alone.
+- A SAF playback copy exists only while that take is playing: the cache entry
+  is gone after playback ends, a stop, a delete, or teardown.
+- Every take in the list has a non-NULL key; on SAF the key is the document id
+  (not the display name), so two same-named takes stay distinct.
 
 ## Run layers
 
