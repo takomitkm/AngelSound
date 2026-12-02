@@ -1,0 +1,53 @@
+name: SAF fault provider
+
+# Manual only, like ci.yml.  Builds the deliberately-broken SAF provider used
+# by the on-device failure-matrix test; it is not part of the app.
+on:
+  workflow_dispatch:
+
+jobs:
+  build-provider:
+    name: build saf-fault-provider
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+          log-accepted-android-sdk-licenses: false
+
+      - name: Install platform and build-tools
+        shell: bash
+        run: |
+          SDK="$ANDROID_HOME"
+          if [ -z "$SDK" ]; then SDK="$ANDROID_SDK_ROOT"; fi
+          SDKMANAGER=$(find "$SDK/cmdline-tools" -name sdkmanager -type f | sort | tail -1)
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build provider APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x android/gradlew
+          android/gradlew -p tools/saf-fault-provider :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Upload provider APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: saf-fault-provider-debug
+          path: tools/saf-fault-provider/src/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

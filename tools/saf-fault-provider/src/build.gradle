@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application'
+}
+
+/* A deliberately broken Storage Access Framework provider used to test how
+ * AngelSound behaves when a SAF folder misbehaves.  It is NOT part of the app
+ * and is never built by the normal CI job; build it on demand with
+ * tools/saf-fault-provider/build.sh.  Install it, grant no special access,
+ * then pick "SAF Faults" in AngelSound's Folder dialog.
+ *
+ * Which failure is injected is read from the provider's own settings, so the
+ * test driver can switch faults with a shell command:
+ *   adb shell am start -a moe.aimo.saffault.SET -e fault <name>
+ * Faults: none, create_null, write_short, write_throw, delete_throw,
+ *         list_throw, read_throw.
+ */
+android {
+    namespace = "moe.aimo.saffault"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "moe.aimo.saffault"
+        minSdk 21
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+
+    lint {
+        abortOnError = false
+    }
+}

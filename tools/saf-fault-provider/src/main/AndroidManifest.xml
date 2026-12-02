@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application
+        android:label="SAF Faults"
+        android:allowBackup="false">
+
+        <!-- A DocumentsProvider needs no launcher activity; it appears as a
+             storage root in the system picker. -->
+        <provider
+            android:name=".FaultProvider"
+            android:authorities="moe.aimo.saffault.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
+
+        <!-- Control channel: set which fault the provider injects.  Exported
+             so the test driver can switch faults over adb. -->
+        <activity
+            android:name=".ControlActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="moe.aimo.saffault.SET" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
