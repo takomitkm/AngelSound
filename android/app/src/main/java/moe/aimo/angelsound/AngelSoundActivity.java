@@ -183,8 +183,12 @@ public class AngelSoundActivity extends SDLActivity {
                 tree, DocumentsContract.getTreeDocumentId(tree));
     }
 
-    private Uri findDocument(Uri tree, String name) {
-        if (tree == null || name == null) {
+    /* Resolve a child document by its stable document id, or (for callers that
+     * only have a display name) by display name.  Matching the id first makes
+     * two takes with the same display name distinguishable: the list hands the
+     * native side the document id as the stable key (A4). */
+    private Uri findDocument(Uri tree, String key) {
+        if (tree == null || key == null) {
             return null;
         }
         String[] projection = {
@@ -208,11 +212,11 @@ public class AngelSoundActivity extends SDLActivity {
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                     continue;
                 }
-                if (name.equals(display)) {
-                    if (idCol < 0) {
-                        return null;
-                    }
-                    String id = cursor.getString(idCol);
+                if (idCol < 0) {
+                    continue;
+                }
+                String id = cursor.getString(idCol);
+                if (key.equals(id) || key.equals(display)) {
                     return DocumentsContract.buildDocumentUriUsingTree(tree, id);
                 }
             }
@@ -226,6 +230,8 @@ public class AngelSoundActivity extends SDLActivity {
         return null;
     }
 
+    /* Flat pairs [displayName, documentId, displayName, documentId, ...] so the
+     * native side can list a take by name and address it by stable id. */
     public String[] listWavs(String uriString) {
         Uri tree = tree(uriString);
         if (tree == null) {
@@ -233,26 +239,31 @@ public class AngelSoundActivity extends SDLActivity {
         }
         String[] projection = {
                 DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
                 DocumentsContract.Document.COLUMN_MIME_TYPE,
         };
         Cursor cursor = null;
-        java.util.ArrayList<String> names = new java.util.ArrayList<>();
+        java.util.ArrayList<String> out = new java.util.ArrayList<>();
         try {
             cursor = getContentResolver().query(childrenUri(tree), projection,
                     null, null, null);
             if (cursor != null) {
                 int nameCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                int idCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID);
                 int mimeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE);
                 while (cursor.moveToNext()) {
                     String display = nameCol >= 0 ? cursor.getString(nameCol) : null;
+                    String id = idCol >= 0 ? cursor.getString(idCol) : null;
                     String mime = mimeCol >= 0 ? cursor.getString(mimeCol) : null;
-                    if (display == null || DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    if (display == null || id == null
+                            || DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
                         continue;
                     }
                     /* Only the app's own takes are listed, matching the
                      * desktop storage_list() which globs ASREC_*.wav. */
                     if (display.startsWith("ASREC_") && display.endsWith(".wav")) {
-                        names.add(display);
+                        out.add(display);
+                        out.add(id);
                     }
                 }
             }
@@ -263,7 +274,7 @@ public class AngelSoundActivity extends SDLActivity {
                 cursor.close();
             }
         }
-        return names.toArray(new String[0]);
+        return out.toArray(new String[0]);
     }
 
     public boolean exists(String uriString, String name) {

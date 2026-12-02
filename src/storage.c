@@ -240,17 +240,23 @@ bool storage_list(RecordList *out, char *err, size_t errcap)
     recordlist_clear(out);
     if (g_saf) {
 #if defined(__ANDROID__)
-        char **names = NULL;
+        char **pairs = NULL;
         int count = 0;
-        if (!android_storage_list(g_location, &names, &count)) {
+        if (!android_storage_list(g_location, &pairs, &count)) {
             set_err(err, errcap, "cannot list SAF folder");
             return false;
         }
+        /* pairs is [display, id, display, id, ...]: show the display name,
+         * address the take by its stable document id so two takes with the
+         * same name stay distinct (A4). */
         for (int i = 0; i < count; i++) {
-            recordlist_add(out, names[i], names[i]); /* TODO A4: doc URI as key */
-            free(names[i]);
+            const char *display = pairs[i * 2];
+            const char *id = pairs[i * 2 + 1];
+            recordlist_add(out, display, id);
+            free(pairs[i * 2]);
+            free(pairs[i * 2 + 1]);
         }
-        free(names);
+        free(pairs);
 #else
         set_err(err, errcap, "SAF folder is Android-only");
         return false;
@@ -353,8 +359,12 @@ bool storage_commit_take(const char *name, const char *path, char *final_name,
                           errcap);
 }
 
-bool storage_playback_path(const char *name, char *path, size_t cap, char *err,
-                           size_t errcap)
+/* SAF playback copies the take into the private cache under a name derived
+ * from the take.  `key` addresses the document (document id or display name);
+ * `name` is only used to build the cache file name, so it must be a display
+ * name (a document id contains '/' and ':'). */
+bool storage_playback_path(const char *key, const char *name, char *path,
+                           size_t cap, char *err, size_t errcap)
 {
     if (!g_saf) {
         if (storage_join(path, cap, g_location, name) < 0) {
@@ -365,21 +375,45 @@ bool storage_playback_path(const char *name, char *path, size_t cap, char *err,
     }
 #if defined(__ANDROID__)
     char cache_name[128];
-    snprintf(cache_name, sizeof(cache_name), "play-%s", name);
+    if (storage_playback_cache_name(name, cache_name, sizeof(cache_name)) < 0) {
+        set_err(err, errcap, "cache path too long");
+        return false;
+    }
     if (storage_join(path, cap, g_cache, cache_name) < 0) {
         set_err(err, errcap, "cache path too long");
         return false;
     }
-    if (!android_storage_read_to_cache(g_location, name, path)) {
+    if (!android_storage_read_to_cache(g_location, key, path)) {
         set_err(err, errcap, "cannot read recording from SAF folder");
         return false;
     }
     return true;
 #else
-    (void)name;
+    (void)key;
     set_err(err, errcap, "SAF folder is Android-only");
     return false;
 #endif
+}
+
+void storage_release_playback(const char *name)
+{
+    /* A SAF playback copies the take into the private cache because the
+     * player needs a real file path.  Nothing else owns that copy, so it has
+     * to be dropped when playback ends (or the take is deleted) - otherwise
+     * every played take leaves a full-size duplicate behind (B: cache leak).
+     * A plain directory plays the real file in place and has no cache copy. */
+    if (!g_saf || name == NULL || name[0] == '\0' || g_cache[0] == '\0') {
+        return;
+    }
+    char cache_name[128];
+    if (storage_playback_cache_name(name, cache_name, sizeof(cache_name)) < 0) {
+        return; /* too long: it was never written under this name */
+    }
+    char path[PATH_CAP];
+    if (storage_join(path, sizeof(path), g_cache, cache_name) < 0) {
+        return; /* too long: it was never written under this name */
+    }
+    SDL_RemovePath(path); /* best effort: missing is fine */
 }
 
 bool storage_delete(const char *name, char *err, size_t errcap)

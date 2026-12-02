@@ -37,6 +37,7 @@ typedef struct {
     unsigned permission_token;
     char play_key[PATH_CAP]; /* identity of the currently played item */
     bool play_key_valid;
+    char play_name[REC_NAME_CAP]; /* display name, for the SAF playback cache */
 
     bool background_stopped;
     char background_name[REC_NAME_CAP];
@@ -239,6 +240,19 @@ static void stop_recording(App *app)
     finalize_take(app, true);
 }
 
+/* Drop the SAF playback cache copy owned by the current playback and clear
+ * the bookkeeping.  Safe to call when nothing is playing.  Caller holds the
+ * audio lock (or is single-threaded at teardown). */
+static void release_playback_cache(App *app)
+{
+    if (!app->play_key_valid) {
+        return;
+    }
+    storage_release_playback(app->play_name);
+    app->play_name[0] = '\0';
+    app->play_key_valid = false;
+}
+
 static void cycle_input(App *app)
 {
     audio_cycle_input(app->engine);
@@ -252,8 +266,10 @@ static void handle_play(App *app)
         return;
     }
     char path[PATH_CAP], e[256];
+    const char *key = recordlist_key(&app->list, app->model.selected);
     const char *name = recordlist_name(&app->list, app->model.selected);
-    if (name == NULL || !storage_playback_path(name, path, sizeof(path), e, sizeof(e))) {
+    if (key == NULL || name == NULL ||
+        !storage_playback_path(key, name, path, sizeof(path), e, sizeof(e))) {
         ui_set_error(app->ui, e);
         return;
     }
@@ -270,14 +286,18 @@ static void handle_play(App *app)
      * opened take is Resume/Space's job (A1). */
     if (st == AUDIO_STATE_PLAYING || st == AUDIO_STATE_PAUSED) {
         audio_stop_playback(app->engine);
+        release_playback_cache(app);
     }
     bool ok = audio_play(app->engine, path, e, sizeof(e));
     if (ok) {
         snprintf(app->play_key, sizeof(app->play_key), "%s",
                  recordlist_key(&app->list, app->model.selected));
         app->play_key_valid = true;
+        snprintf(app->play_name, sizeof(app->play_name), "%s", name);
     } else {
         app->play_key_valid = false;
+        /* The SAF copy was made before audio_play was attempted. */
+        storage_release_playback(name);
     }
     SDL_UnlockMutex(app->lock);
     if (!ok) {
@@ -322,8 +342,8 @@ static void handle_delete(App *app)
     if (victim_is_active) {
         SDL_LockMutex(app->lock);
         audio_stop_playback(app->engine);
+        release_playback_cache(app);
         SDL_UnlockMutex(app->lock);
-        app->play_key_valid = false;
     }
     int idx = recordlist_find(&app->list, key);
     if (idx >= 0) {
@@ -447,6 +467,7 @@ static bool event_watch(void *userdata, SDL_Event *e)
         }
         SDL_LockMutex(app->lock);
         audio_stop_playback(app->engine);
+        release_playback_cache(app);
         SDL_UnlockMutex(app->lock);
     }
     return true;
@@ -659,6 +680,8 @@ void engine_stop(void)
      * is committed and counted exactly once and audio_shutdown never has to
      * guess (A3).  A no-op when the take was already finalized. */
     finalize_take(&g_app, false);
+    /* A playback still open at teardown also owns a SAF cache copy. */
+    release_playback_cache(&g_app);
     audio_shutdown(g_app.engine);
     if (g_app.ui != NULL) {
         ui_destroy(g_app.ui);
@@ -829,6 +852,11 @@ void engine_start(void)
 
         SDL_LockMutex(g_app.lock);
         audio_update(g_app.engine);
+        /* Playback that reached the end of the take returns to IDLE inside
+         * audio_update; drop its SAF cache copy now (B: cache leak). */
+        if (g_app.play_key_valid && audio_state(g_app.engine) == AUDIO_STATE_IDLE) {
+            release_playback_cache(&g_app);
+        }
         SDL_UnlockMutex(g_app.lock);
 
         if (audio_state(g_app.engine) == AUDIO_STATE_RECORDING &&

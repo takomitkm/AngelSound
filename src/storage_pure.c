@@ -111,3 +111,15 @@ int storage_format_take_name(int year, int month, int day, int hour, int minute,
                        day, hour, minute, second);
     return len >= 0 && (size_t)len < cap ? len : -1;
 }
+
+int storage_playback_cache_name(const char *name, char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return -1;
+    }
+    if (name == NULL) {
+        name = "";
+    }
+    int len = snprintf(out, cap, "play-%s", name);
+    return len >= 0 && (size_t)len < cap ? len : -1;
+}

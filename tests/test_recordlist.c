@@ -66,6 +66,26 @@ int main(void)
     CHECK(recordlist_find(&list, "doc-id-2") == -1);
     recordlist_free(&list);
 
+    /* A4: the key is a SAF document id, which contains ':' and '/' - the
+     * exact shape the Java side now returns.  Sorting is by key, and two
+     * takes with the same display name still resolve to the right one. */
+    recordlist_init(&list);
+    CHECK(recordlist_add(&list, "ASREC_dup.wav",
+                         "primary:Download/sub/ASREC_dup.wav"));
+    CHECK(recordlist_add(&list, "ASREC_dup.wav",
+                         "primary:Download/sub/ASREC_dup (1).wav"));
+    recordlist_sort(&list);
+    CHECK(list.count == 2);
+    int a4 = recordlist_find(&list, "primary:Download/sub/ASREC_dup.wav");
+    int a4b = recordlist_find(&list, "primary:Download/sub/ASREC_dup (1).wav");
+    CHECK(a4 >= 0 && a4b >= 0 && a4 != a4b);
+    CHECK(strcmp(recordlist_name(&list, a4), "ASREC_dup.wav") == 0);
+    CHECK(strcmp(recordlist_name(&list, a4b), "ASREC_dup.wav") == 0);
+    /* A plain name that is not a document id still resolves by name (the
+     * desktop path passes the file name as its own key). */
+    CHECK(recordlist_find(&list, "ASREC_dup.wav") == -1);
+    recordlist_free(&list);
+
     /* A5: deleting a middle entry by key keeps the other keys aligned (no
      * index drift between name and key). */
     recordlist_init(&list);

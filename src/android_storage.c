@@ -151,10 +151,10 @@ bool android_storage_take_pending_folder(char **out)
     return *out != NULL;
 }
 
-bool android_storage_list(const char *uri, char ***names, int *count)
+bool android_storage_list(const char *uri, char ***pairs, int *pair_count)
 {
-    *names = NULL;
-    *count = 0;
+    *pairs = NULL;
+    *pair_count = 0;
     JniCall call;
     if (!jni_begin(&call)) {
         return false;
@@ -169,22 +169,25 @@ bool android_storage_list(const char *uri, char ***names, int *count)
         return false;
     }
     jsize len = (*env)->GetArrayLength(env, array);
-    char **out = len > 0 ? calloc((size_t)len, sizeof(char *)) : NULL;
-    if (len > 0 && out == NULL) {
+    /* The Java side returns a flat [display, id, display, id, ...] array.
+     * A trailing odd element cannot form a pair and is ignored. */
+    int n = (int)(len / 2);
+    char **out = n > 0 ? calloc((size_t)(n * 2), sizeof(char *)) : NULL;
+    if (n > 0 && out == NULL) {
         (*env)->DeleteLocalRef(env, array);
         jni_end(&call);
         SDL_SetError("out of memory listing SAF folder");
         return false;
     }
-    for (jsize i = 0; i < len; i++) {
+    for (jsize i = 0; i < len && (int)(i / 2) < n; i++) {
         jstring item = (jstring)(*env)->GetObjectArrayElement(env, array, i);
         const char *chars =
             item != NULL ? (*env)->GetStringUTFChars(env, item, NULL) : NULL;
         if (chars != NULL) {
-            size_t n = strlen(chars);
-            out[i] = malloc(n + 1);
+            size_t sl = strlen(chars);
+            out[i] = malloc(sl + 1);
             if (out[i] != NULL) {
-                memcpy(out[i], chars, n + 1);
+                memcpy(out[i], chars, sl + 1);
             }
             (*env)->ReleaseStringUTFChars(env, item, chars);
         }
@@ -204,8 +207,8 @@ bool android_storage_list(const char *uri, char ***names, int *count)
     }
     (*env)->DeleteLocalRef(env, array);
     jni_end(&call);
-    *names = out;
-    *count = (int)len;
+    *pairs = out;
+    *pair_count = n;
     return true;
 }
 

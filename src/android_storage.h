@@ -6,12 +6,19 @@
 #include <stdbool.h>
 
 /* SAF file operations.  These are called by the engine exactly when a file
- * operation happens, never as a per-frame poll of Activity state. */
-bool android_storage_list(const char *uri, char ***names, int *count);
-bool android_storage_exists(const char *uri, const char *name);
-bool android_storage_read_to_cache(const char *uri, const char *name, const char *dest);
-bool android_storage_write_from_cache(const char *uri, const char *name, const char *src);
-bool android_storage_delete(const char *uri, const char *name);
+ * operation happens, never as a per-frame poll of Activity state.
+ *
+ * `list` returns a flat [display, id, display, id, ...] array with
+ * `*pair_count` take pairs, so a take can be shown by name and addressed by
+ * its stable document id (A4: two takes may share a display name).
+ * `key` arguments accept either a document id or a display name. */
+bool android_storage_list(const char *uri, char ***pairs, int *pair_count);
+bool android_storage_exists(const char *uri, const char *key);
+bool android_storage_read_to_cache(const char *uri, const char *key,
+                                   const char *dest);
+bool android_storage_write_from_cache(const char *uri, const char *name,
+                                      const char *src);
+bool android_storage_delete(const char *uri, const char *key);
 
 /* Java -> native pushes.  The Activity posts the chosen SAF URI or microphone
  * result to these; the engine consumes them on its own thread. */

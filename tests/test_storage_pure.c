@@ -90,6 +90,25 @@ int main(void)
     CHECK(strcmp(out, "ASREC_20261123-090507.wav") == 0);
     CHECK(storage_format_take_name(2026, 11, 23, 9, 5, 7, out, 10) < 0);
 
+    /* B: the SAF playback cache name is derived from the display name.  A
+     * document id (which contains '/' and ':') must never become a file name,
+     * and the two names must stay distinct so one take's cache cannot be
+     * mistaken for another's. */
+    CHECK(storage_playback_cache_name("ASREC_20261203-003558.wav", out,
+                                      sizeof(out)) > 0);
+    CHECK(strcmp(out, "play-ASREC_20261203-003558.wav") == 0);
+    {
+        char other[64];
+        CHECK(storage_playback_cache_name("ASREC_20261203-003559.wav", other,
+                                          sizeof(other)) > 0);
+        CHECK(strcmp(out, other) != 0);
+    }
+    /* Too small a buffer is refused rather than truncated into a different
+     * file name (which would delete the wrong cache entry). */
+    CHECK(storage_playback_cache_name("ASREC_x.wav", out, 4) < 0);
+    CHECK(storage_playback_cache_name(NULL, out, sizeof(out)) > 0);
+    CHECK(strcmp(out, "play-") == 0);
+
     if (failures == 0) {
         printf("test_storage_pure: PASS\n");
         return 0;
