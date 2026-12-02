@@ -18,8 +18,6 @@ bool android_storage_delete(const char *uri, const char *name);
 bool android_storage_take_pending_folder(char **out);
 void android_storage_show_picker(void);
 void android_storage_queue_folder(const char *uri);
-void android_storage_queue_microphone(bool granted);
-bool android_storage_take_microphone_result(bool *granted);
 
 /* Runtime RECORD_AUDIO permission. Results carry the request id so stale
  * callbacks cannot start a take (B3). */

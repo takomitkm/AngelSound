@@ -8,15 +8,11 @@
 #include "engine.h"
 #include "practice.h"
 #include "recordlist.h"
+#include "platform_port.h"
 #include "storage.h"
 #include "storage_pure.h"
 #include "ui.h"
 
-#if defined(__ANDROID__)
-#include <SDL3/SDL_main.h>
-#include <jni.h>
-#include "android_storage.h"
-#endif
 
 #define REC_NAME_CAP 64
 #define PATH_CAP 1024
@@ -48,6 +44,10 @@ typedef struct {
 
 static char g_input_label[160];
 static char g_folder_label[PATH_CAP + 16];
+static char g_folder_value[PATH_CAP];
+static bool g_folder_ready;
+static bool g_folder_canceled;
+static const EnginePlatform *g_platform;
 
 static void refresh_input_label(const App *app)
 {
@@ -349,27 +349,20 @@ static void handle_action(App *app, UiAction action)
         if (audio_state(app->engine) != AUDIO_STATE_IDLE) {
             break;
         }
-#if defined(__ANDROID__)
-        /* Already granted in this session: start immediately. Otherwise make
-         * one tokenized request; double-taps are blocked while pending, and a
-         * stale result from an earlier request is rejected by the token check
-         * in the frame loop (B3). */
-        if (android_permission_granted()) {
-            start_recording(app);
+        if (g_platform != NULL && g_platform->permission_granted != NULL &&
+            !g_platform->permission_granted()) {
+            if (app->permission_pending) {
+                break;
+            }
+            if (g_platform->request_microphone != NULL &&
+                g_platform->request_microphone(&app->permission_token)) {
+                app->permission_pending = true;
+                ui_set_status(app->ui, "Waiting for microphone permission ...");
+            } else {
+                ui_set_error(app->ui, "Cannot request microphone permission");
+            }
             break;
         }
-        if (app->permission_pending) {
-            break;
-        }
-        if (android_request_microphone()) {
-            app->permission_pending = true;
-            app->permission_token = android_microphone_request_id();
-            ui_set_status(app->ui, "Waiting for microphone permission ...");
-        } else {
-            ui_set_error(app->ui, "Cannot request microphone permission");
-        }
-        break;
-#endif
         start_recording(app);
         break;
     case UI_ACTION_STOP:
@@ -389,11 +382,12 @@ static void handle_action(App *app, UiAction action)
         SDL_UnlockMutex(app->lock);
         break;
     case UI_ACTION_BROWSE:
-#if defined(__ANDROID__)
-        ui_set_status(app->ui, "Use Folder to pick a shared recordings folder");
-#else
-        open_directory(storage_display());
-#endif
+        if (g_platform != NULL && g_platform->supports_browse != NULL &&
+            !g_platform->supports_browse()) {
+            ui_set_status(app->ui, "Use Folder to pick a shared recordings folder");
+        } else {
+            open_directory(storage_display());
+        }
         break;
     case UI_ACTION_DELETE:
         handle_delete(app);
@@ -468,16 +462,6 @@ static void clear_presentation_cache(void)
     g_presentation_set = false;
     g_last_canvas_h = -1;
 }
-#if defined(__ANDROID__)
-/* Set once a folder pick has been observed, so the loop can end after the
- * picker result lands and the activity is gone. */
-static bool g_picker_seen;
-/* When the picker is gone and no result ever arrives (cancel path), give up
- * after this long instead of leaving the native loop running forever. */
-static uint64_t g_activity_gone_since;
-#define ACTIVITY_GONE_TIMEOUT_MS 60000
-#endif
-
 /* The manifest locks the activity to landscape, so the UI always uses the
  * fixed landscape canvas.  Keep the logical presentation in sync with the
  * surface.  Cheap enough to call every frame. */
@@ -520,6 +504,11 @@ void engine_set_smoke(bool enabled)
     g_smoke = enabled;
 }
 
+void engine_set_platform(const EnginePlatform *platform)
+{
+    g_platform = platform;
+}
+
 static void push_lock(void)
 {
     if (g_push_lock == NULL) {
@@ -539,26 +528,22 @@ static void push_unlock(void)
 
 static void apply_pending_folder(void)
 {
-#if defined(__ANDROID__)
-    char *uri = NULL;
-    if (!android_storage_take_pending_folder(&uri) || uri == NULL) {
+    char pending[PATH_CAP];
+    push_lock();
+    if (!g_folder_ready) {
+        push_unlock();
         return;
     }
-    char err[256];
-    bool ok = storage_set_location(uri, storage_is_saf(uri), err, sizeof(err));
-    free(uri);
-#else
-    int poll = storage_poll_folder();
-    if (poll == 0) {
-        return; /* dialog still open */
-    }
-    if (poll < 0) {
+    g_folder_ready = 0;
+    bool canceled = g_folder_canceled;
+    snprintf(pending, sizeof(pending), "%s", g_folder_value);
+    push_unlock();
+    if (canceled) {
         return; /* canceled: keep the current folder and list silently */
     }
     char err[256];
-    bool ok = storage_apply_pending_folder();
-    snprintf(err, sizeof(err), "Folder selection failed");
-#endif
+    bool ok = storage_set_location(pending,
+                                   storage_is_saf(pending), err, sizeof(err));
     if (!ok) {
         ui_set_error(g_app.ui, err);
     } else {
@@ -595,39 +580,15 @@ int engine_create(int width, int height)
         return 1;
     }
 
-#if defined(__ANDROID__)
-    /* Keep SDL's default block-on-pause behavior: SDL queues the enter-
-     * background event and then blocks the SDL thread while pausing audio.
-     * Our event watch finalizes the local take while the event is being
-     * queued (the documented place to do lifecycle work). Forcing
-     * BLOCK_ON_PAUSE=0 skips SDL's own audio pause and leaves the engine in
-     * an inconsistent state on return to foreground (observed: window renders
-     * but the activity never resumes). So do not override the hint. */
-    int win_w = 1280;
-    int win_h = 720;
-    SDL_DisplayID display = SDL_GetPrimaryDisplay();
-    const SDL_DisplayMode *mode =
-        display != 0 ? SDL_GetCurrentDisplayMode(display) : NULL;
-    if (mode != NULL) {
-        win_w = mode->w;
-        win_h = mode->h;
-    }
-    (void)width;
-    (void)height;
-#else
     int win_w = width > 0 ? width : 1080;
     int win_h = height > 0 ? height : 690;
-#endif
-    /* Android must NOT be resizable: SDL3's setOrientationBis() takes the
-     * resizable branch and requests SCREEN_ORIENTATION_FULL_USER, which
-     * overrides the manifest's landscape lock (observed on Android 13/MIUI:
-     * the landscape canvas was letterboxed into a portrait window). Desktop
-     * keeps RESIZABLE. */
-#if defined(__ANDROID__)
-    Uint32 window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
-#else
+    if (g_platform != NULL && g_platform->window_size != NULL) {
+        g_platform->window_size(&win_w, &win_h);
+    }
     Uint32 window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
-#endif
+    if (g_platform != NULL && g_platform->window_flags != NULL) {
+        window_flags = g_platform->window_flags();
+    }
     g_app.window = SDL_CreateWindow("AngelSound - pseudo-voice practice recorder",
                                     win_w, win_h, window_flags);
     if (g_app.window == NULL && !g_smoke) {
@@ -684,13 +645,6 @@ int engine_create(int width, int height)
     SDL_AddEventWatch(event_watch, &g_app);
     g_created = true;
     return 0;
-}
-
-void engine_request_stop(void)
-{
-    push_lock();
-    g_stop_requested = true;
-    push_unlock();
 }
 
 void engine_stop(void)
@@ -757,26 +711,25 @@ void engine_set_folder(const char *uri_or_path)
     if (uri_or_path == NULL || *uri_or_path == '\0') {
         return;
     }
-#if defined(__ANDROID__)
-    /* Java persists the grant and passes the Uri directly.  Queue it for the
-     * next engine frame so we never touch JNI off the SDL thread. */
-    android_storage_queue_folder(uri_or_path);
-#else
-    storage_choose_folder_path(uri_or_path);
-#endif
+    push_lock();
+    snprintf(g_folder_value, sizeof(g_folder_value), "%s", uri_or_path);
+    g_folder_canceled = false;
+    g_folder_ready = 1;
+    push_unlock();
+}
+
+void engine_request_stop(void)
+{
+    push_lock();
+    g_stop_requested = true;
+    push_unlock();
 }
 
 void engine_request_folder_picker(void)
 {
-#if defined(__ANDROID__)
-    /* Java owns the picker.  This ROM destroys and recreates the Activity
-     * around it; the engine stops cleanly on QUIT/destroy, the recreated
-     * Activity starts a fresh SDL thread and engine, and settings.txt
-     * restores the last folder. */
-    android_storage_show_picker();
-#else
-    storage_choose_folder();
-#endif
+    if (g_platform != NULL && g_platform->request_folder_picker != NULL) {
+        g_platform->request_folder_picker();
+    }
 }
 
 void engine_start(void)
@@ -852,25 +805,20 @@ void engine_start(void)
 
         apply_pending_folder();
 
-#if defined(__ANDROID__)
-        if (g_app.permission_pending) {
+        if (g_app.permission_pending && g_platform != NULL &&
+            g_platform->microphone_result_ready != NULL) {
             unsigned id = 0;
             bool granted = false;
-            if (android_microphone_result_ready(&id, &granted)) {
-                bool matches = id == g_app.permission_token;
+            if (g_platform->microphone_result_ready(&id, &granted) &&
+                id == g_app.permission_token) {
                 g_app.permission_pending = false;
-                /* A result from a cancelled/expired request must not start
-                 * a take, even if it arrives while a new request is active. */
-                if (!matches) {
-                    android_storage_take_microphone_result(&granted);
-                } else if (granted) {
+                if (granted) {
                     start_recording(&g_app);
                 } else {
                     ui_set_error(g_app.ui, "Microphone permission denied");
                 }
             }
         }
-#endif
 
         if (g_app.background_stopped) {
             g_app.background_stopped = false;
@@ -921,40 +869,3 @@ void engine_start(void)
     }
 }
 
-#if defined(__ANDROID__)
-/* SDLActivity starts this on its SDL thread.  Java owns when the engine is
- * paused/resumed/stopped through the JNI hooks below; this function only keeps
- * the frame loop alive until Java asks it to stop. */
-int SDL_main(int argc, char **argv)
-{
-    (void)argc;
-    (void)argv;
-    if (engine_create(0, 0) != 0) {
-        return 1;
-    }
-    engine_start();
-    engine_stop();
-    return 0;
-}
-
-JNIEXPORT void JNICALL
-Java_moe_aimo_angelsound_AngelSoundActivity_nativeSetFolder(JNIEnv *env, jclass clazz,
-                                                             jstring folder)
-{
-    (void)clazz;
-    const char *chars = folder != NULL ? (*env)->GetStringUTFChars(env, folder, NULL) : NULL;
-    if (chars != NULL) {
-        engine_set_folder(chars);
-        (*env)->ReleaseStringUTFChars(env, folder, chars);
-    }
-}
-
-JNIEXPORT void JNICALL
-Java_moe_aimo_angelsound_AngelSoundActivity_nativeStop(JNIEnv *env, jclass clazz)
-{
-    (void)env;
-    (void)clazz;
-    engine_request_stop();
-}
-
-#endif /* __ANDROID__ */

@@ -21,11 +21,6 @@ static char g_cache[PATH_CAP];
 static char g_display[PATH_CAP + 8];
 static bool g_saf;
 
-static unsigned g_folder_request;   /* incremented per request */
-static unsigned g_folder_ready;     /* request id with a result, 0 = none */
-static bool g_folder_canceled;
-static char g_folder_value[PATH_CAP];
-
 static void set_err(char *err, size_t cap, const char *text)
 {
     if (err != NULL && cap > 0) {
@@ -162,10 +157,6 @@ bool storage_init(char *err, size_t errcap)
     g_pref[0] = '\0';
     g_cache[0] = '\0';
     g_saf = false;
-    g_folder_request = 0;
-    g_folder_ready = 0;
-    g_folder_canceled = false;
-    g_folder_value[0] = '\0';
 
     char *pref = SDL_GetPrefPath("Aimo", "AngelSound");
     if (pref != NULL) {
@@ -417,59 +408,3 @@ bool storage_delete(const char *name, char *err, size_t errcap)
     return true;
 }
 
-#if !defined(__ANDROID__)
-static void SDLCALL folder_cb(void *userdata, const char *const *filelist, int filter)
-{
-    (void)userdata;
-    (void)filter;
-    g_folder_value[0] = '\0';
-    g_folder_canceled = false;
-    if (filelist != NULL && filelist[0] != NULL) {
-        snprintf(g_folder_value, sizeof(g_folder_value), "%s", filelist[0]);
-    } else {
-        /* Empty list = cancel/failure; never changes the current folder. */
-        g_folder_canceled = true;
-    }
-    g_folder_ready = g_folder_request; /* publish the result atomically */
-}
-
-bool storage_choose_folder(void)
-{
-    if (g_folder_ready != 0) {
-        return false; /* a previous result has not been consumed */
-    }
-    g_folder_value[0] = '\0';
-    g_folder_canceled = false;
-    g_folder_request++;
-    SDL_ShowOpenFolderDialog(folder_cb, NULL, NULL, g_location, false);
-    return true;
-}
-
-void storage_choose_folder_path(const char *path)
-{
-    g_folder_value[0] = '\0';
-    snprintf(g_folder_value, sizeof(g_folder_value), "%s",
-             path != NULL ? path : "");
-    g_folder_canceled = (path == NULL || *path == '\0');
-    g_folder_request++;
-    g_folder_ready = g_folder_request; /* synchronous result */
-}
-
-int storage_poll_folder(void)
-{
-    if (g_folder_ready == 0) {
-        return 0; /* no result yet: keep waiting, do not clear anything */
-    }
-    g_folder_ready = 0;
-    if (g_folder_canceled) {
-        g_folder_value[0] = '\0';
-        return -1;
-    }
-    return 1;
-}
-
-bool storage_apply_pending_folder(void)
-{
-    return apply_location(g_folder_value, false, NULL, 0);
-}
-#endif /* !__ANDROID__ */

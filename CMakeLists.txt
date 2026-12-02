@@ -59,7 +59,8 @@ if(ANDROID)
         src/engine.c
         src/ui.c
         src/storage.c
-        src/android_storage.c)
+        src/android_storage.c
+        src/android_jni.c)
     target_link_libraries(AngelSound PRIVATE angelsound_audio log android)
     target_include_directories(AngelSound PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     set_target_properties(AngelSound PROPERTIES OUTPUT_NAME "main")

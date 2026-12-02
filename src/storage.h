@@ -34,11 +34,4 @@ bool storage_delete(const char *name, char *err, size_t errcap);
  * Android SAF `content://` tree URI; `saf` selects the access backend. */
 bool storage_set_location(const char *location, bool saf, char *err, size_t errcap);
 
-/* Desktop-only folder dialog plumbing. */
-bool storage_choose_folder(void);
-void storage_choose_folder_path(const char *path);
-/* 0 = no result, 1 = a path was chosen, -1 = pick failed/canceled. */
-int storage_poll_folder(void);
-bool storage_apply_pending_folder(void);
-
 #endif /* ANGELSOUND_STORAGE_H */

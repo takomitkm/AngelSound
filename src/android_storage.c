@@ -103,8 +103,6 @@ static jstring make_string(JNIEnv *env, const char *text)
  * copy because JNI stringRefs are only valid for the duration of the call. */
 static SDL_Mutex *g_queue_lock;
 static char *g_queued_folder;
-static bool g_queued_mic;
-static bool g_queued_mic_value;
 
 void android_storage_queue_folder(const char *uri)
 {
@@ -151,36 +149,6 @@ bool android_storage_take_pending_folder(char **out)
     g_queued_folder = NULL;
     SDL_UnlockMutex(g_queue_lock);
     return *out != NULL;
-}
-
-void android_storage_queue_microphone(bool granted)
-{
-    if (g_queue_lock == NULL) {
-        g_queue_lock = SDL_CreateMutex();
-    }
-    if (g_queue_lock != NULL) {
-        SDL_LockMutex(g_queue_lock);
-    }
-    g_queued_mic = true;
-    g_queued_mic_value = granted;
-    if (g_queue_lock != NULL) {
-        SDL_UnlockMutex(g_queue_lock);
-    }
-}
-
-bool android_storage_take_microphone_result(bool *granted)
-{
-    if (g_queue_lock == NULL) {
-        return false;
-    }
-    SDL_LockMutex(g_queue_lock);
-    bool ready = g_queued_mic;
-    if (ready) {
-        *granted = g_queued_mic_value;
-        g_queued_mic = false;
-    }
-    SDL_UnlockMutex(g_queue_lock);
-    return ready;
 }
 
 bool android_storage_list(const char *uri, char ***names, int *count)
@@ -335,7 +303,6 @@ static void SDLCALL mic_callback(void *userdata, const char *permission, bool gr
     /* Only record the result; matching it to the live request happens in
      * android_microphone_result_ready() (B3). */
     unsigned id = g_mic_request;
-    android_storage_queue_microphone(granted);
     g_mic_ready = id;
 }
 
