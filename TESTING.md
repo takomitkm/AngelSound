@@ -15,11 +15,12 @@ when a test or a fix changes.
   drives the real engine state machine on the SDL dummy audio driver
   (IDLE→RECORDING→IDLE, ownership guards, pause/resume fault injection).
 - `storage.c` / `ui.c` / `main.c`: exercised by the desktop `--smoke` on three
-  CI platforms; `test_storage_publish` drives the real publish path
-  (`storage_take_path` → `storage_commit_take`) against a temp directory via
-  `ANGELSOUND_DIR` on Linux/macOS (Windows CI skips it: SDL_Init hangs there,
-  same as `test_audio_engine`). Android JNI/SAF glue is **not** device-tested
-  here (see EXCLUDED).
+  CI platforms. The publish primitives (exclusive create, non-overwriting
+  rename, suffix search) live in `publish.c` with **no SDL dependency**, so
+  `test_storage_publish` runs the real platform branch on every platform,
+  including the headless Windows runner (`MoveFileExW` without
+  `REPLACE_EXISTING`). Android JNI/SAF glue is **not** device-tested here
+  (see EXCLUDED).
 Entry points: CTest `test_*` executables + `AngelSound --smoke` in CI.
 
 ## Failure modes and bindings
@@ -50,7 +51,7 @@ Entry points: CTest `test_*` executables + `AngelSound --smoke` in CI.
 | FM-21 | Android UI was landscape-only and showed tearing/ghosting | unusable on a phone | window was a fixed 1080x690 landscape size and `ui_render` never cleared the target, so letterbox bands kept stale pixels. Fix: create the window at the display size, clear the whole target every frame and enable vsync. The activity is now locked to landscape in the manifest (`screenOrientation="landscape"`), so the UI always uses the 720x460 landscape canvas; the portrait layout helpers (`ui_set_portrait`, 720x1280 portrait with the list on top and a 2-column button grid below) are kept and still covered by `test_ui_layout`, but are no longer reached on a real device. | CI ctest + on-device ZTE A2020U Pro |
 | FM-22 | App could not be reopened after the picker | unusable | an unconditional `SDL_EVENT_QUIT` ignore left a zombie SDL thread with no task, so `am start`/icon taps did nothing. Fix: ignore QUIT only while `storage_folder_pending()`, and end the loop once the pick resolved and the activity is gone (plus a 60 s give-up when the activity stays away). | on-device ZTE A2020U Pro |
 | FM-23 | Play steals the engine from a live recording (Stop/quit then skip sealing) | data loss | `test_audio_engine` (SDL dummy): Play while recording is refused (`busy`), second take refused, Stop seals once and the WAV is readable; a live playback also refuses a recording start. UI: `test_ui_layout` asserts Play/Pause/Resume/Delete/input/folder disabled while recording; `ui.c` Space yields no action while recording. | `test_audio_engine`, `test_ui_layout` |
-| FM-24 | Same-name overwrite / active or failed take exposed to the scan / write probe clobbers a real file | data loss | takes record into an exclusive `.angelsound-*.part` staging name (never matches the scan) and publish via a non-overwriting primitive; `test_wav` asserts exclusive open refuses an existing file and leaves it intact; `test_storage_publish` runs the real `storage_take_path`/`storage_commit_take` twice with the same suggested name and asserts the first file's bytes survive, the second lands under a suffixed name, both list as distinct entries, and a failed publish creates no target. The write probe now uses an exclusive process-unique name. | `test_wav` (exclusive open), `test_storage_publish` (real storage.c); a true cross-process race needs a device | 
+| FM-24 | Same-name overwrite / active or failed take exposed to the scan / write probe clobbers a real file | data loss | takes record into an exclusive `.angelsound-*.part` staging name (never matches the scan) and publish via a non-overwriting primitive; `test_wav` asserts exclusive open refuses an existing file and leaves it intact; `test_storage_publish` (no SDL) runs the real platform primitive on every platform: exclusive create refuses an existing file, a second publish under the same name leaves the first bytes intact and lands under a suffixed name, and a failed publish creates no target. The write probe now uses an exclusive process-unique name. | `test_wav` (exclusive open), `test_storage_publish` (publish.c, all platforms); a true cross-process race needs a device | 
 | FM-25 | Read/write failure reported as Saved; tail packet lost; double sealing | false success / data loss | WAV writer latches the first short write (`wav_test_fail_next_write`); a later write and the final close cannot turn it into success (`test_wav`). Stop/quit/background/teardown share one `finalize_take()`. | `test_wav` (latched write) + code; real SDL tail-packet needs a device |
 | FM-26 | WAV reader trusts declared sizes past the RIFF container / misaligned frames / bad extensible GUID | crash / wrong audio | `test_wav`: bytes beyond RIFF size excluded, non-frame-aligned data rejected, odd U8 data padded on write, standard PCM GUID required for extensible. | `test_wav` |
 | FM-27 | Unbounded playback queue for a large take | memory blow-up | playback streams from disk via `WavReader` in bounded 64 KiB chunks (`audio_update`), never loading the whole data chunk; `test_wav` builds a 600 MiB sparse WAV, asserts `wav_read` rejects it (in-memory size cap) while `wav_reader_open` + chunked reads succeed and stay frame-aligned. | `test_wav` (sparse) + `test_audio_engine` (dummy) for state |
@@ -154,6 +155,15 @@ EXCLUDED (with reason):
     build-test (8/8 ctest on Linux/macOS, 7 executed + 1 skip on Windows) and
     android assembleDebug. `storage_pure` length cases pass on all three
     desktop platforms.
+- 2026-12-02, Windows publish coverage (e88e5a2). A school-host run (real
+  Windows, MinGW, real audio backend) exposed two problems the CI skip had
+  hidden: ctest running from `tests/` died at `0xC0000135` (SDL3.dll not on
+  the search path), and once the DLL was reachable the test just printed the
+  Windows SKIP, so the `MoveFileExW` no-clobber branch had zero coverage.
+  Fix: moved the publish primitives to `src/publish.c` with no SDL dependency;
+  `test_storage_publish` now links `angelsound_common` only and runs the real
+  platform primitive on every platform. School verification: 8/8 ctest passed,
+  `storage_publish` 0.04 s (real run, not a skip).
 
 ## On-device validation (ZTE A2020U Pro, Android 10 / MyOS)
 
