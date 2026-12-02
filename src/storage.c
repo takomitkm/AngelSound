@@ -1,9 +1,3 @@
-/* POSIX APIs (link/unlink/getpid/open) are not ISO C; request them before
- * any header so the declarations are visible under -std=c11. */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L
-#endif
-
 #include "storage.h"
 
 #include <SDL3/SDL.h>
@@ -13,19 +7,10 @@
 #include <string.h>
 
 #include "storage_pure.h"
+#include "publish.h"
 
 #if defined(__ANDROID__)
 #include "android_storage.h"
-#endif
-
-#if defined(_WIN32)
-#include <windows.h>
-#include <fcntl.h>
-#include <io.h>
-#else
-#include <errno.h>
-#include <fcntl.h>
-#include <unistd.h>
 #endif
 
 #define PATH_CAP 1024
@@ -63,116 +48,6 @@ static bool path_is_dir(const char *path)
     return SDL_GetPathInfo(path, &info) && info.type == SDL_PATHTYPE_DIRECTORY;
 }
 
-#if defined(_WIN32)
-#define AS_PROCESS_ID() ((unsigned)GetCurrentProcessId())
-static wchar_t *to_wide(const char *utf8)
-{
-    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
-    if (wlen <= 0) {
-        return NULL;
-    }
-    wchar_t *w = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
-    if (w == NULL) {
-        return NULL;
-    }
-    MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, wlen);
-    return w;
-}
-/* Exclusive create (O_CREAT|O_EXCL equivalent). Returns true only when this
- * call created the file. */
-static bool create_exclusive(const char *path)
-{
-    wchar_t *w = to_wide(path);
-    if (w == NULL) {
-        return false;
-    }
-    HANDLE h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_NEW,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
-    free(w);
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    CloseHandle(h);
-    return true;
-}
-/* Non-overwriting rename: 0 success, 1 target exists, -1 other error. */
-static int rename_noclobber(const char *from, const char *to)
-{
-    wchar_t *wfrom = to_wide(from);
-    wchar_t *wto = to_wide(to);
-    if (wfrom == NULL || wto == NULL) {
-        free(wfrom);
-        free(wto);
-        return -1;
-    }
-    BOOL ok = MoveFileExW(wfrom, wto, 0); /* no MOVEFILE_REPLACE_EXISTING */
-    DWORD err = GetLastError();
-    free(wfrom);
-    free(wto);
-    if (ok != FALSE) {
-        return 0;
-    }
-    if (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS) {
-        return 1;
-    }
-    return -1;
-}
-#else
-#define AS_PROCESS_ID() ((unsigned)getpid())
-static bool create_exclusive(const char *path)
-{
-    int fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0644);
-    if (fd < 0) {
-        return false;
-    }
-    close(fd);
-    return true;
-}
-/* POSIX publish.  Preferred path is hard link then unlink: link() refuses to
- * overwrite an existing target, giving a true no-clobber publish on filesystems
- * that support it (ext4, APFS).  Android's external storage is FUSE/sdcardfs,
- * which returns EPERM for link(); there we fall back to an exclusive
- * target-name probe followed by rename().  The app-private Android directory
- * is owned by this app and names are ASREC_<timestamp>, so the residual TOCTOU
- * window is negligible; we never silently overwrite a *different* file because
- * the probe refuses when the target already exists. */
-static int rename_noclobber(const char *from, const char *to)
-{
-    if (link(from, to) == 0) {
-        if (unlink(from) != 0) {
-            remove(from); /* best-effort cleanup of the temp name */
-        }
-        return 0;
-    }
-    if (errno == EEXIST) {
-        return 1; /* target exists: caller tries the next suffix */
-    }
-    /* link() unsupported here (e.g. Android FUSE).  Probe the target
-     * exclusively; if it already exists, report a collision so the caller
-     * picks a suffix rather than overwriting. */
-    int probe = open(to, O_CREAT | O_EXCL | O_WRONLY, 0644);
-    if (probe < 0) {
-        return (errno == EEXIST) ? 1 : -1;
-    }
-    close(probe);
-    if (rename(from, to) != 0) {
-        remove(to); /* remove the placeholder we created */
-        return -1;
-    }
-    return 0;
-}
-#endif
-
-/* App-specific temp name that never matches the ASREC_*.wav scan: it is
- * dot-prefixed and carries a .part suffix, so a live take never enters the
- * recording list (A2). */
-static void make_temp_name(char *out, size_t cap)
-{
-    static int counter;
-    snprintf(out, cap, ".angelsound-%u-%llu-%d.part", AS_PROCESS_ID(),
-             (unsigned long long)SDL_GetTicks(), ++counter);
-}
-
 /* Check that a plain directory really accepts writes.  Android's scoped
  * storage makes Java's canWrite() report false for public folders that the
  * native layer can still write, so probe with a real file instead.
@@ -183,12 +58,12 @@ static void make_temp_name(char *out, size_t cap)
 static bool path_is_writable(const char *path)
 {
     char name[PATH_CAP];
-    make_temp_name(name, sizeof(name));
+    publish_make_temp_name(name, sizeof(name));
     char probe[PATH_CAP];
     if (storage_join(probe, sizeof(probe), path, name) < 0) {
         return false;
     }
-    if (!create_exclusive(probe)) {
+    if (!publish_create_exclusive(probe)) {
         return false;
     }
     /* The file was just created by us; remove it, ignoring any race. */
@@ -447,7 +322,7 @@ bool storage_take_path(const char *name, char *path, size_t cap, char *err,
      * truncation of an existing file); the final name is only published
      * with a non-overwriting primitive in storage_commit_take(). */
     char temp[128];
-    make_temp_name(temp, sizeof(temp));
+    publish_make_temp_name(temp, sizeof(temp));
     if (g_saf) {
         if (g_cache[0] == '\0' || storage_join(path, cap, g_cache, temp) < 0) {
             set_err(err, errcap, "no cache folder for SAF recording");
@@ -483,41 +358,8 @@ bool storage_commit_take(const char *name, const char *path, char *final_name,
     return false;
 #endif
     }
-    /* Non-overwriting publish: try the suggested name, then numbered
-     * suffixes.  Candidate-exists checks are only an optimization; the
-     * real guarantee is the no-clobber rename primitive below.  On any
-     * publish failure the temp file is kept as a recoverable copy and the
-     * take is reported as failed - never downgraded to an overwriting
-     * rename (A2). */
-    for (int n = 0; n < 100; n++) {
-        char candidate[PATH_CAP];
-        if (n == 0) {
-            snprintf(candidate, sizeof(candidate), "%s", name);
-        } else {
-            storage_suffix_name(name, n, candidate, sizeof(candidate));
-        }
-        char target[PATH_CAP];
-        if (storage_join(target, sizeof(target), g_location, candidate) < 0) {
-            set_err(err, errcap, "recording name too long");
-            return false;
-        }
-        int rc = rename_noclobber(path, target);
-        if (rc == 0) {
-            snprintf(final_name, final_cap, "%s", candidate);
-            return true; /* published; temp file moved away */
-        }
-        if (rc == 1) {
-            continue; /* target already exists: try the next suffix */
-        }
-        snprintf(err, errcap,
-                 "cannot publish recording (filesystem does not support a safe "
-                 "publish); partial take kept at '%s'", path);
-        return false;
-    }
-    snprintf(err, errcap,
-             "cannot publish recording: too many name collisions; "
-             "partial take kept at '%s'", path);
-    return false;
+    return publish_commit(g_location, name, path, final_name, final_cap, err,
+                          errcap);
 }
 
 bool storage_playback_path(const char *name, char *path, size_t cap, char *err,

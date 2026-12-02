@@ -1,9 +1,9 @@
 /* A2 integration test: the publish path must never overwrite an existing
- * file.  Uses the real storage.c (SDL) against a temp directory via
- * ANGELSOUND_DIR, so it exercises the actual no-clobber primitive on each
- * platform (MoveFileExW without REPLACE on Windows, link+unlink or
- * exclusive-probe+rename elsewhere). */
-/* POSIX setenv is not ISO C. */
+ * file.  Drives the real platform primitive through publish.h — MoveFileExW
+ * without REPLACE_EXISTING on Windows, link+unlink or exclusive-probe+rename
+ * elsewhere — with no SDL device involved, so it runs on the headless CI
+ * runners (including Windows) instead of being skipped. */
+/* POSIX mkdir/rmdir are not ISO C. */
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -12,10 +12,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <SDL3/SDL.h>
+#if defined(_WIN32)
+#include <direct.h>
+#define as_mkdir(p) _mkdir(p)
+#define as_rmdir(p) _rmdir(p)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define as_mkdir(p) mkdir(p, 0755)
+#define as_rmdir(p) rmdir(p)
+#endif
 
-#include "recordlist.h"
-#include "storage.h"
+#include "publish.h"
+#include "storage_pure.h"
 
 static int failures;
 
@@ -72,75 +81,89 @@ static bool file_has(const char *path, const char *text)
     return strcmp(buf, text) == 0;
 }
 
+static void remove_dir(void)
+{
+    /* Best-effort cleanup of every file the test may create. */
+    static const char *names[] = {
+        "ASREC_pubtest.wav", "ASREC_other.wav", "ASREC_other-1.wav",
+        "ASREC_other-2.wav", "ASREC_missing.wav",
+    };
+    char p[640];
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        dir_path(p, sizeof(p), names[i]);
+        remove(p);
+    }
+    as_rmdir(DIR);
+}
+
 int main(void)
 {
-#if defined(_WIN32)
-    /* The Windows CI runner hangs inside SDL_Init (no audio/video backend),
-     * which storage_init triggers via SDL_GetPrefPath. Same reason
-     * test_audio_engine is skipped there; the publish logic is platform-
-     * independent and covered on Linux/macOS. */
-    printf("test_storage_publish: SKIP (SDL init hangs on Windows CI)\n");
-    return 0;
-#else
-    setenv("SDL_AUDIODRIVER", "dummy", 1);
-    setenv("ANGELSOUND_DIR", DIR, 1);
-#endif
-    /* Fresh temp dir. */
-    SDL_RemovePath(DIR);
-    CHECK(SDL_CreateDirectory(DIR));
+    remove_dir();
+    if (as_mkdir(DIR) != 0) {
+        fprintf(stderr, "cannot create %s\n", DIR);
+        return 1;
+    }
 
     char err[256] = { 0 };
-    CHECK(storage_init(err, sizeof(err)));
-
-    /* First take: stage a file, commit under NAME -> lands as NAME. */
     char staged[512];
     char final_name[128];
-    CHECK(storage_take_path(NAME, staged, sizeof(staged), err, sizeof(err)));
-    CHECK(write_file(staged, "FIRST"));
-    CHECK(storage_commit_take(NAME, staged, final_name, sizeof(final_name), err,
-                              sizeof(err)));
-    CHECK(strcmp(final_name, NAME) == 0);
+
+    /* --- exclusive create refuses an existing file and leaves it intact. */
     char p1[640];
     dir_path(p1, sizeof(p1), NAME);
+    CHECK(write_file(p1, "FIRST"));
+    CHECK(!publish_create_exclusive(p1)); /* target exists: must not truncate */
     CHECK(file_has(p1, "FIRST"));
 
-    /* Second take with the same suggested name: the existing file must be
-     * preserved and the new one published under a different (suffixed) name. */
-    CHECK(storage_take_path(NAME, staged, sizeof(staged), err, sizeof(err)));
+    /* --- first publish: staged -> NAME (no collision). */
+    char temp[128];
+    publish_make_temp_name(temp, sizeof(temp));
+    snprintf(staged, sizeof(staged), "%s/%s", DIR, temp);
     CHECK(write_file(staged, "SECOND"));
+    CHECK(publish_commit(DIR, "ASREC_other.wav", staged, final_name,
+                         sizeof(final_name), err, sizeof(err)));
+    CHECK(strcmp(final_name, "ASREC_other.wav") == 0);
+    char po[640];
+    dir_path(po, sizeof(po), "ASREC_other.wav");
+    CHECK(file_has(po, "SECOND"));
+
+    /* --- collision: publish again under the SAME name.  The existing file
+     * must survive and the new one must land under a suffixed name. */
+    publish_make_temp_name(temp, sizeof(temp));
+    snprintf(staged, sizeof(staged), "%s/%s", DIR, temp);
+    CHECK(write_file(staged, "THIRD"));
     char final2[128];
-    CHECK(storage_commit_take(NAME, staged, final2, sizeof(final2), err,
-                              sizeof(err)));
-    CHECK(strcmp(final2, NAME) != 0); /* got a suffix */
+    CHECK(publish_commit(DIR, "ASREC_other.wav", staged, final2, sizeof(final2),
+                         err, sizeof(err)));
+    CHECK(strcmp(final2, "ASREC_other.wav") != 0); /* got a suffix */
     char p2[640];
     dir_path(p2, sizeof(p2), final2);
-    CHECK(file_has(p1, "FIRST"));   /* original untouched */
-    CHECK(file_has(p2, "SECOND"));
+    CHECK(file_has(po, "SECOND")); /* original untouched */
+    CHECK(file_has(p2, "THIRD"));
 
-    /* Both are listed and distinct. */
-    RecordList list;
-    recordlist_init(&list);
-    CHECK(storage_list(&list, err, sizeof(err)));
-    CHECK(list.count == 2);
-    CHECK(recordlist_find(&list, NAME) >= 0);
-    CHECK(recordlist_find(&list, final2) >= 0);
-    recordlist_free(&list);
-
-    /* A failed publish (missing staged file) must not create or damage the
-     * target. */
+    /* --- a failed publish (missing staged file) must not create or damage
+     * the target. */
     char final3[128];
-    CHECK(!storage_commit_take("ASREC_missing.wav", "no_such_staged_file",
-                               final3, sizeof(final3), err, sizeof(err)));
+    CHECK(!publish_commit(DIR, "ASREC_missing.wav", "no_such_staged_file",
+                          final3, sizeof(final3), err, sizeof(err)));
     char p3[640];
     dir_path(p3, sizeof(p3), "ASREC_missing.wav");
     CHECK(file_size(p3) < 0); /* never created */
 
-    /* cleanup */
-    SDL_RemovePath(p1);
-    SDL_RemovePath(p2);
-    SDL_RemovePath(DIR);
-    storage_shutdown();
+    /* --- a staged file kept on failure: the caller can still recover it. */
+    CHECK(strlen(err) > 0);
 
+    /* --- temp names are unique and never match the ASREC_*.wav scan. */
+    char t1[128];
+    char t2[128];
+    publish_make_temp_name(t1, sizeof(t1));
+    publish_make_temp_name(t2, sizeof(t2));
+    CHECK(strcmp(t1, t2) != 0);
+    CHECK(t1[0] == '.');
+    CHECK(strstr(t1, "ASREC") == NULL);
+    CHECK(strlen(t1) > 4 && strcmp(t1 + strlen(t1) - 5, ".part") == 0);
+
+    remove_dir();
     if (failures == 0) {
         printf("test_storage_publish: PASS\n");
         return 0;

@@ -47,6 +47,7 @@ add_library(angelsound_common STATIC
     src/practice.c
     src/recordlist.c
     src/ui_layout.c
+    src/publish.c
     src/storage_pure.c)
 target_include_directories(angelsound_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 

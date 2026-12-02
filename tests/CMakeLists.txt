@@ -29,10 +29,11 @@ add_test(NAME audio_engine COMMAND test_audio_engine)
 # Guard against a hang on a runner without a usable audio backend: fail fast
 # instead of blocking the whole CI job until its 30-minute cap.
 set_tests_properties(audio_engine PROPERTIES TIMEOUT 60)
-# A2: publish path must not overwrite an existing file (real storage.c + SDL).
-add_executable(test_storage_publish test_storage_publish.c
-    ${CMAKE_CURRENT_SOURCE_DIR}/../src/storage.c)
-target_link_libraries(test_storage_publish PRIVATE angelsound_audio)
-target_include_directories(test_storage_publish PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+# A2: the publish path must not overwrite an existing file.  Runs the real
+# platform primitive (MoveFileExW without REPLACE_EXISTING on Windows,
+# link+unlink / exclusive-probe+rename elsewhere) with no SDL device, so it is
+# exercised on every platform including the headless Windows runner.
+add_executable(test_storage_publish test_storage_publish.c)
+target_link_libraries(test_storage_publish PRIVATE angelsound_common)
 add_test(NAME storage_publish COMMAND test_storage_publish)
 set_tests_properties(storage_publish PROPERTIES TIMEOUT 60)
