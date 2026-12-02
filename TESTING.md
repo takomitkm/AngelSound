@@ -57,6 +57,7 @@ Entry points: CTest `test_*` executables + `AngelSound --smoke` in CI.
 | FM-27 | Unbounded playback queue for a large take | memory blow-up | playback streams from disk via `WavReader` in bounded 64 KiB chunks (`audio_update`), never loading the whole data chunk; `test_wav` builds a 600 MiB sparse WAV, asserts `wav_read` rejects it (in-memory size cap) while `wav_reader_open` + chunked reads succeed and stay frame-aligned. | `test_wav` (sparse) + `test_audio_engine` (dummy) for state |
 | FM-28 | Delete by truncated name / directory listed as a take / deleting B stops A | wrong file deleted | `RecordList` carries display name + stable key; delete/play/remove use the key; scan filters to regular files. `test_recordlist` covers same-name/different-key find/remove. | `test_recordlist` + code |
 | FM-29 | Folder pick result dropped (first poll clears pending) / settings save failure swaps the path anyway / newline truncates a path | wrong folder / lost setting | request-id state machine, persist-before-switch, cancel≠error; CR/LF/NUL rejected. `test_storage_pure` covers newline rejection. | `test_storage_pure` + code |
+| FM-30 | First take into an empty folder crashes the renderer | crash (SIGSEGV) | the display-name view is only allocated when the list grows; `finalize_take` added the take to the list without rebuilding it, so the next frame rendered `file_count=1` with `files==NULL` and dereferenced it (on-device: `ui_render+568`, fault addr 0x0, Android 13). Fix: `sync_name_view()` runs after any list mutation, and `ui_list_row_range()` returns an empty range for a NULL view / clamps to the real count. | `test_ui_layout` (NULL view, normal slice, scroll past end) + on-device |
 
 EXCLUDED (with reason):
 - Real microphone capture / actual WAV byte content from device: CI uses dummy
@@ -223,8 +224,39 @@ merge are now done:
   user-chosen folders; the legacy flag is ignored under scoped storage on
   targetSdk 35. README now documents the Android directory and SAF behaviour.
 
+## On-device validation: Android 13 (Xiaomi Mi 10, API 33, HyperOS V816)
+
+A second device (Android 13 / MIUI-HyperOS DocumentsUI) surfaced two more
+defects plus confirmed the SAF rules the earlier Android 10 device could not:
+
+- **Landscape lock overridden** (fix 36dc34e): the app rendered as a portrait
+  window with the 720x460 landscape canvas letterboxed into a strip
+  (UI bbox 1078x1492 in a 1080x2340 portrait screen). Cause: `SDL_CreateWindow`
+  passed `SDL_WINDOW_RESIZABLE`, and SDL3's `setOrientationBis()` takes the
+  resizable branch and requests `SCREEN_ORIENTATION_FULL_USER`, overriding the
+  manifest's `landscape`. Fix: Android no longer passes RESIZABLE (desktop
+  keeps it). Verified: `mRotation=1`, screenshot 2340x1080, content 1509x947
+  (aspect 1.593 = 720/460).
+- **SIGSEGV on the first take into an empty folder** (fix f0d8a04, FM-30):
+  crash report showed `ui_render+568`, fault addr 0x0, `Cause: null pointer
+  dereference`. The display-name view is only allocated when the list grows;
+  `finalize_take` added the take without rebuilding it, so the next frame
+  indexed `files[0]` with `files==NULL`. Fixed with `sync_name_view()` +
+  `ui_list_row_range()`; a regression test reproduces the NULL-view range.
+  Verified on device: empty folder -> Record -> Stop -> WAV published, same
+  PID, crash buffer empty; delete-to-empty -> record again also survives.
+
+Verified on Android 13: landscape fill, Record/Stop (publish, WAV structure
+riff+8==size, data+44==size, PCM mono 44100/16), Play, Delete (confirm +
+file gone), and SAF end-to-end. Android 11+ SAF rules confirmed live: the
+picker refuses the storage root and `Download` itself ("无法使用此文件夹 / 为保护
+您的隐私，请选择其他文件夹"), so a subfolder is required. Picking
+`Download/<subdir>` wrote `recordings_dir=content://...tree/primary%3ADownload%2F...`
+to `settings.txt`; recording then went cache `.part` -> commit ->
+`Download/<subdir>/ASREC_*.wav` (592 KB, structure verified).
+
 Still NOT verified (needs hardware/environments this session did not have):
 desktop three-platform real UI interaction (real Folder dialog, real
-mic/speaker, real wheel/touch), USB microphone hot-plug, Android 11 and 15
-provider behaviour, two-instance same-directory collision, and the SAF test
-provider failure matrix.
+mic/speaker, real wheel/touch), USB microphone hot-plug, **Android 11 and 15**
+(10 and 13 are now covered), two-instance same-directory collision, and the
+SAF test provider failure matrix.
