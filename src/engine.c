@@ -603,9 +603,18 @@ int engine_create(int width, int height)
     int win_w = width > 0 ? width : 1080;
     int win_h = height > 0 ? height : 690;
 #endif
+    /* Android must NOT be resizable: SDL3's setOrientationBis() takes the
+     * resizable branch and requests SCREEN_ORIENTATION_FULL_USER, which
+     * overrides the manifest's landscape lock (observed on Android 13/MIUI:
+     * the landscape canvas was letterboxed into a portrait window). Desktop
+     * keeps RESIZABLE. */
+#if defined(__ANDROID__)
+    Uint32 window_flags = SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
+    Uint32 window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     g_app.window = SDL_CreateWindow("AngelSound - pseudo-voice practice recorder",
-                                    win_w, win_h,
-                                    SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+                                    win_w, win_h, window_flags);
     if (g_app.window == NULL && !g_smoke) {
         fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
         return 1;
