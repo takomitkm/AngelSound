@@ -66,6 +66,26 @@ int main(void)
     CHECK(recordlist_find(&list, "doc-id-2") == -1);
     recordlist_free(&list);
 
+    /* A5: deleting a middle entry by key keeps the other keys aligned (no
+     * index drift between name and key). */
+    recordlist_init(&list);
+    CHECK(recordlist_add(&list, "ASREC_a.wav", "key-a"));
+    CHECK(recordlist_add(&list, "ASREC_b.wav", "key-b"));
+    CHECK(recordlist_add(&list, "ASREC_c.wav", "key-c"));
+    recordlist_sort(&list);
+    int mid = recordlist_find(&list, "key-b");
+    CHECK(mid == 1);
+    recordlist_remove(&list, mid);
+    CHECK(list.count == 2);
+    CHECK(strcmp(recordlist_key(&list, 0), "key-a") == 0);
+    CHECK(strcmp(recordlist_name(&list, 0), "ASREC_a.wav") == 0);
+    CHECK(strcmp(recordlist_key(&list, 1), "key-c") == 0);
+    CHECK(strcmp(recordlist_name(&list, 1), "ASREC_c.wav") == 0);
+    CHECK(recordlist_find(&list, "key-a") == 0);
+    CHECK(recordlist_find(&list, "key-c") == 1);
+    CHECK(recordlist_find(&list, "key-b") == -1);
+    recordlist_free(&list);
+
     if (failures == 0) {
         printf("test_recordlist: PASS\n");
         return 0;

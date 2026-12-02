@@ -151,6 +151,35 @@ int main(void)
     m.selected = 0;
     ui_clamp_selection(&m);
     CHECK(m.scroll == 0);
+
+    /* D: scroll range boundaries on a 30-row list. */
+    {
+        int rows = ui_visible_rows();
+        m.file_count = 30;
+        /* scroll far past the end clamps to the last page */
+        m.scroll = 999;
+        ui_clamp_scroll(&m);
+        CHECK(m.scroll == 30 - rows);
+        /* negative scroll clamps to the top */
+        m.scroll = -5;
+        ui_clamp_scroll(&m);
+        CHECK(m.scroll == 0);
+        /* selection below the viewport reveals downward to the bottom */
+        m.scroll = 0;
+        m.selected = 29;
+        ui_reveal_selection(&m);
+        CHECK(m.scroll == 30 - rows);
+        /* selection above the viewport reveals upward to the top */
+        m.scroll = 30 - rows;
+        m.selected = 0;
+        ui_reveal_selection(&m);
+        CHECK(m.scroll == 0);
+        /* selection already visible: reveal must not move scroll */
+        m.scroll = 5;
+        m.selected = 5;
+        ui_reveal_selection(&m);
+        CHECK(m.scroll == 5);
+    }
     m.selected = 99;
     ui_clamp_selection(&m);
     CHECK(m.selected == 29);
