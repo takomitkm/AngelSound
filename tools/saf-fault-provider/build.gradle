@@ -1,0 +1,19 @@
+// Mirrors android/build.gradle: the Android Gradle plugin comes in through
+// buildscript classpath, not the plugins DSL, so the version is resolved from
+// the google() repository.
+buildscript {
+    repositories {
+        mavenCentral()
+        google()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.7.3'
+    }
+}
+
+allprojects {
+    repositories {
+        mavenCentral()
+        google()
+    }
+}
