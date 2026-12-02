@@ -43,6 +43,25 @@ int main(void)
     /* B1: a path with a newline cannot be written or read back; reject
      * instead of silently truncating to the first line. */
     CHECK(storage_format_settings("/dir/first\nsecond", line, sizeof(line)) < 0);
+    /* B1: an over-long path is rejected, never silently truncated. */
+    {
+        char big[200];
+        memset(big, 'a', sizeof(big) - 1);
+        big[sizeof(big) - 1] = '\0'; /* strlen = 199; need = 15+199+2 = 216 */
+        char small[64];
+        CHECK(storage_format_settings(big, small, sizeof(small)) < 0);
+        /* A value that just fits the buffer is accepted: need = 15+len+2. */
+        char fit[32];
+        memset(fit, 'c', 15); /* strlen = 15; need = 15+15+2 = 32 */
+        fit[15] = '\0';
+        CHECK(storage_format_settings(fit, small, sizeof(small)) > 0);
+        /* One byte more than the buffer allows is rejected. */
+        char tight[32];
+        memset(tight, 'd', 16); /* strlen = 16; need = 33 > 32 */
+        tight[16] = '\0';
+        char out32[32];
+        CHECK(storage_format_settings(tight, out32, sizeof(out32)) < 0);
+    }
     CHECK(storage_parse_settings("recordings_dir=/dir/first\nsecond", out,
                                  sizeof(out)) == 0);
 
