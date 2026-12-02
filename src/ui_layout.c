@@ -201,6 +201,31 @@ static bool inside(const UiRect *r, float x, float y)
     return x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h;
 }
 
+int ui_list_row_range(const UiModel *m, int *first_out, int *last_out)
+{
+    /* The row loop indexes m->files[i] for every i in [first, last).  A count
+     * with no backing array must yield an empty range instead of a NULL
+     * dereference (observed crash: ui_render, fault addr 0x0, after the first
+     * take into an empty folder left file_count=1 with files==NULL). */
+    int count = (m != NULL && m->files != NULL) ? m->file_count : 0;
+    if (count < 0) {
+        count = 0;
+    }
+    int rows = ui_visible_rows();
+    int first = (m != NULL && m->scroll > 0) ? m->scroll : 0;
+    if (first > count) {
+        first = count;
+    }
+    int last = first + rows < count ? first + rows : count;
+    if (first_out != NULL) {
+        *first_out = first;
+    }
+    if (last_out != NULL) {
+        *last_out = last;
+    }
+    return count;
+}
+
 UiAction ui_hit_action(const UiModel *m, float x, float y, int *selected)
 {
     UiButton buttons[UI_LAYOUT_CAP];

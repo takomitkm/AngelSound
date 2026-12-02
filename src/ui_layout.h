@@ -82,6 +82,11 @@ float ui_right_x(void);
 float ui_right_w(void);
 float ui_stats_y(void);
 int ui_layout_buttons(const UiModel *m, UiButton *buttons, int cap);
+/* Visible row range for the list renderer.  Returns the effective item count
+ * (0 when `files` is NULL even if `file_count` is non-zero) and writes the
+ * half-open [first, last) row indices.  Guards the renderer against indexing
+ * a NULL name array. */
+int ui_list_row_range(const UiModel *m, int *first_out, int *last_out);
 UiAction ui_hit_action(const UiModel *m, float x, float y, int *selected);
 int ui_clip_text(const char *text, char *out, size_t cap, int max_chars);
 

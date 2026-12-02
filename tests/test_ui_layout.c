@@ -198,6 +198,43 @@ int main(void)
     CHECK(strcmp(buf, "...") == 0);
     CHECK(ui_clip_text(NULL, buf, sizeof(buf), 5) == 0);
 
+    /* Regression: empty folder, then the first take is recorded.  The list
+     * grows to count=1 while the name view is still NULL; the renderer must
+     * render an empty range instead of indexing files[0] (real crash:
+     * ui_render, SIGSEGV fault addr 0x0, Android 13). */
+    {
+        UiModel g;
+        memset(&g, 0, sizeof(g));
+        g.files = NULL;
+        g.file_count = 1; /* stale count, no backing array */
+        g.selected = 0;
+        int first = -1, last = -1;
+        CHECK(ui_list_row_range(&g, &first, &last) == 0);
+        CHECK(first == 0);
+        CHECK(last == 0);
+
+        /* Normal case: the range is the visible slice of the real count. */
+        m.file_count = 3;
+        m.scroll = 0;
+        int f2 = -1, l2 = -1;
+        int n2 = ui_list_row_range(&m, &f2, &l2);
+        CHECK(n2 == 3);
+        CHECK(f2 == 0);
+        CHECK(l2 == 3);
+
+        /* Scrolled past the end: the range collapses instead of going out
+         * of bounds. */
+        m.scroll = 99;
+        int f3 = -1, l3 = -1;
+        CHECK(ui_list_row_range(&m, &f3, &l3) == 3);
+        CHECK(f3 == 3);
+        CHECK(l3 == 3);
+        m.scroll = 0;
+
+        /* NULL model / NULL out-pointers must be tolerated. */
+        CHECK(ui_list_row_range(NULL, NULL, NULL) == 0);
+    }
+
     /* Portrait: taller canvas, list on top, buttons in a grid underneath. */
     int landscape_rows = ui_visible_rows();
     UiRect landscape_list = ui_list_rect();

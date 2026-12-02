@@ -311,8 +311,11 @@ static void draw_list(Ui *ui, UiModel *m)
     ui_clamp_selection(m);
     int rows = ui_visible_rows();
     float row_h = ui_row_height();
-    int first = m->scroll;
-    int last = first + rows < m->file_count ? first + rows : m->file_count;
+    /* ui_list_row_range() returns 0 when the name view is NULL and clamps the
+     * range to the real count, so the loop never indexes a missing array. */
+    int first = 0;
+    int last = 0;
+    int count = ui_list_row_range(m, &first, &last);
     for (int i = first; i < last; i++) {
         SDL_FRect row = { lr.x + 1, lr.y + 1 + (float)(i - first) * row_h, lr.w - 2,
                           row_h };
@@ -325,15 +328,15 @@ static void draw_list(Ui *ui, UiModel *m)
         snprintf(label, sizeof(label), "%3d. %s", i + 1, m->files[i]);
         draw_text_clipped(r, row.x + 8, row.y + 6, label, lr.w - 24, 226, 230, 240);
     }
-    if (m->file_count == 0) {
+    if (count == 0) {
         draw_text(r, lr.x + 8, lr.y + 8, "(no recordings yet - press R to record)",
                   120, 128, 144);
     }
 
-    if (m->file_count > rows) {
+    if (count > rows) {
         float track_h = lr.h - 2;
-        float thumb_h = track_h * rows / m->file_count;
-        float thumb_y = lr.y + 1 + track_h * m->scroll / m->file_count;
+        float thumb_h = track_h * rows / count;
+        float thumb_y = lr.y + 1 + track_h * m->scroll / count;
         SDL_FRect track = { lr.x + lr.w - 10, lr.y + 1, 8, track_h };
         SDL_FRect thumb = { track.x, thumb_y, 8, thumb_h };
         fill_rect(r, track, 24, 26, 32, 255);

@@ -56,12 +56,23 @@ static void refresh_input_label(const App *app)
     snprintf(g_input_label, sizeof(g_input_label), "Input: %s", name);
 }
 
+static void sync_name_view(App *app);
+
 static void refresh_files(App *app)
 {
     char err[256];
     if (!storage_list(&app->list, err, sizeof(err))) {
         ui_set_error(app->ui, err);
     }
+    sync_name_view(app);
+}
+
+/* Rebuild the display-name view (`names`) from `list`.  The renderer indexes
+ * `model.files[i]` for every i < file_count, so this must run after ANY change
+ * to `list` - a list mutation that skips it hands the renderer a non-NULL
+ * count with a NULL (or stale) array and crashes on the first row. */
+static void sync_name_view(App *app)
+{
     if (app->list.count > app->names_cap) {
         const char **grown =
             realloc(app->names, sizeof(char *) * (size_t)app->list.count);
@@ -204,6 +215,10 @@ static bool finalize_take(App *app, bool report)
     (void)added;
     recordlist_sort(&app->list);
     app->model.selected = recordlist_find(&app->list, final_name);
+    /* The list just grew: rebuild the display-name view before the next
+     * frame, otherwise the renderer indexes a NULL array when the first take
+     * is recorded into an empty folder (crash: ui_render, fault addr 0x0). */
+    sync_name_view(app);
     if (report) {
         char dur[32], toast[192];
         format_seconds(frames, (uint32_t)audio_record_rate(app->engine), dur, sizeof(dur));
