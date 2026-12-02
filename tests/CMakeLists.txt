@@ -37,3 +37,13 @@ add_executable(test_storage_publish test_storage_publish.c)
 target_link_libraries(test_storage_publish PRIVATE angelsound_common)
 add_test(NAME storage_publish COMMAND test_storage_publish)
 set_tests_properties(storage_publish PROPERTIES TIMEOUT 60)
+
+# A2 concurrency: several threads publish the same suggested name at once and
+# must each get a distinct file with an intact payload (the real race the
+# single-threaded publish test cannot express).  Native threads: MinGW has no
+# <threads.h>.
+find_package(Threads REQUIRED)
+add_executable(test_storage_concurrent test_storage_concurrent.c)
+target_link_libraries(test_storage_concurrent PRIVATE angelsound_common Threads::Threads)
+add_test(NAME storage_concurrent COMMAND test_storage_concurrent)
+set_tests_properties(storage_concurrent PROPERTIES TIMEOUT 60)
