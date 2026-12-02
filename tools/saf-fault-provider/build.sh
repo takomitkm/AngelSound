@@ -19,7 +19,7 @@ fi
 # Reuse the app's Gradle wrapper so both build with the same Gradle version.
 ../android/gradlew -p "$here" :app:assembleDebug "$@"
 
-apk="src/build/outputs/apk/debug/app-debug.apk"
+apk="app/build/outputs/apk/debug/app-debug.apk"
 mkdir -p build
 cp -f "$apk" build/saf-fault-provider-debug.apk
 echo "built: $here/build/saf-fault-provider-debug.apk"

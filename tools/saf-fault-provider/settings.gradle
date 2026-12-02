@@ -15,4 +15,3 @@ dependencyResolutionManagement {
 }
 
 include ':app'
-project(':app').projectDir = new File(settingsDir, 'src')

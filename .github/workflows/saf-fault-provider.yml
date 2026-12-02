@@ -49,5 +49,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: saf-fault-provider-debug
-          path: tools/saf-fault-provider/src/build/outputs/apk/debug/*.apk
+          path: tools/saf-fault-provider/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
