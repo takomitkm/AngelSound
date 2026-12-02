@@ -30,12 +30,17 @@ typedef struct {
 
     Practice practice;
     RecordList list;
+    const char **names; /* display-name view of list.items, rebuilt per frame */
+    int names_cap;
     UiModel model;
 
     char rec_name[REC_NAME_CAP];
     char rec_path[PATH_CAP];
     uint64_t rec_start_ticks;
     bool permission_pending;
+    unsigned permission_token;
+    char play_key[PATH_CAP]; /* identity of the currently played item */
+    bool play_key_valid;
 
     bool background_stopped;
     char background_name[REC_NAME_CAP];
@@ -57,6 +62,19 @@ static void refresh_files(App *app)
     if (!storage_list(&app->list, err, sizeof(err))) {
         ui_set_error(app->ui, err);
     }
+    if (app->list.count > app->names_cap) {
+        const char **grown =
+            realloc(app->names, sizeof(char *) * (size_t)app->list.count);
+        if (grown != NULL) {
+            app->names = grown;
+            app->names_cap = app->list.count;
+        }
+    }
+    for (int i = 0; i < app->list.count && i < app->names_cap; i++) {
+        app->names[i] = recordlist_name(&app->list, i);
+    }
+    app->model.file_count = app->list.count;
+    app->model.files = app->names;
     ui_clamp_selection(&app->model);
 }
 
@@ -146,38 +164,64 @@ static void start_recording(App *app)
     ui_set_status(app->ui, toast);
 }
 
-static void stop_recording(App *app)
+/* Shared take-finalization contract (A3): stop the capture, close the
+ * WAV, commit it and count it as a take exactly once.  User Stop, quit and
+ * the background finalizer all go through this so a take is never sealed
+ * twice and a failed take is never reported as saved.  Callers must not
+ * hold app->lock.  Returns true only when the take was committed and
+ * counted as a saved take. */
+static bool finalize_take(App *app, bool report)
 {
-    char e[256];
-    uint64_t frames = 0;
     SDL_LockMutex(app->lock);
     if (audio_state(app->engine) != AUDIO_STATE_RECORDING) {
         SDL_UnlockMutex(app->lock);
-        return;
+        return false;
     }
+    char e[256];
+    uint64_t frames = 0;
     bool ok = audio_stop_recording(app->engine, &frames, e, sizeof(e));
-    SDL_UnlockMutex(app->lock);
-    practice_take_stop(&app->practice, SDL_GetTicks());
     if (!ok) {
-        ui_set_error(app->ui, e);
-        return;
+        /* Capture or file failure: report it, keep the (possibly partial)
+         * file recoverable, and never add it as a saved take. */
+        SDL_UnlockMutex(app->lock);
+        if (report) {
+            ui_set_error(app->ui, e);
+        }
+        return false;
     }
-    if (!storage_commit_take(app->rec_name, app->rec_path, e, sizeof(e))) {
-        ui_set_error(app->ui, e);
-        return;
+    practice_take_stop(&app->practice, SDL_GetTicks());
+    char final_name[REC_NAME_CAP];
+    if (!storage_commit_take(app->rec_name, app->rec_path, final_name,
+                             sizeof(final_name), e, sizeof(e))) {
+        SDL_UnlockMutex(app->lock);
+        if (report) {
+            ui_set_error(app->ui, e);
+        }
+        return false;
     }
-    recordlist_add(&app->list, app->rec_name);
+    snprintf(app->rec_name, sizeof(app->rec_name), "%s", final_name);
+    bool added = recordlist_add(&app->list, final_name, final_name);
+    (void)added;
     recordlist_sort(&app->list);
-    app->model.selected = recordlist_find(&app->list, app->rec_name);
-    char dur[32], toast[192];
-    format_seconds(frames, (uint32_t)audio_record_rate(app->engine), dur, sizeof(dur));
-    if (audio_recording_limited(app->engine)) {
-        snprintf(toast, sizeof(toast), "Saved %s (%s, truncated: 4 GB WAV limit)",
-                 app->rec_name, dur);
-    } else {
-        snprintf(toast, sizeof(toast), "Saved %s (%s)", app->rec_name, dur);
+    app->model.selected = recordlist_find(&app->list, final_name);
+    if (report) {
+        char dur[32], toast[192];
+        format_seconds(frames, (uint32_t)audio_record_rate(app->engine), dur, sizeof(dur));
+        if (audio_recording_limited(app->engine)) {
+            snprintf(toast, sizeof(toast), "Saved %s (%s, truncated: 4 GB WAV limit)",
+                     app->rec_name, dur);
+        } else {
+            snprintf(toast, sizeof(toast), "Saved %s (%s)", app->rec_name, dur);
+        }
+        ui_set_status(app->ui, toast);
     }
-    ui_set_status(app->ui, toast);
+    SDL_UnlockMutex(app->lock);
+    return true;
+}
+
+static void stop_recording(App *app)
+{
+    finalize_take(app, true);
 }
 
 static void cycle_input(App *app)
@@ -193,23 +237,33 @@ static void handle_play(App *app)
         return;
     }
     char path[PATH_CAP], e[256];
-    const char *name = app->list.names[app->model.selected];
-    if (!storage_playback_path(name, path, sizeof(path), e, sizeof(e))) {
+    const char *name = recordlist_name(&app->list, app->model.selected);
+    if (name == NULL || !storage_playback_path(name, path, sizeof(path), e, sizeof(e))) {
         ui_set_error(app->ui, e);
         return;
     }
-    bool ok = true;
     SDL_LockMutex(app->lock);
-    if (audio_state(app->engine) == AUDIO_STATE_PAUSED) {
-        audio_resume(app->engine);
+    AudioState st = audio_state(app->engine);
+    if (st == AUDIO_STATE_RECORDING) {
+        /* A live take must not be interrupted by playback (A1). */
         SDL_UnlockMutex(app->lock);
-        ui_set_status(app->ui, "Resumed");
+        ui_set_error(app->ui, "Cannot play while recording");
         return;
     }
-    if (audio_state(app->engine) == AUDIO_STATE_PLAYING) {
+    /* Play always plays the selected item from its start.  Paused A +
+     * selecting B + Play plays B from the start; continuing the previously
+     * opened take is Resume/Space's job (A1). */
+    if (st == AUDIO_STATE_PLAYING || st == AUDIO_STATE_PAUSED) {
         audio_stop_playback(app->engine);
     }
-    ok = audio_play(app->engine, path, e, sizeof(e));
+    bool ok = audio_play(app->engine, path, e, sizeof(e));
+    if (ok) {
+        snprintf(app->play_key, sizeof(app->play_key), "%s",
+                 recordlist_key(&app->list, app->model.selected));
+        app->play_key_valid = true;
+    } else {
+        app->play_key_valid = false;
+    }
     SDL_UnlockMutex(app->lock);
     if (!ok) {
         ui_set_error(app->ui, e);
@@ -221,23 +275,49 @@ static void handle_delete(App *app)
     if (app->model.selected < 0 || app->model.selected >= app->list.count) {
         return;
     }
-    char victim[REC_NAME_CAP];
-    snprintf(victim, sizeof(victim), "%s", app->list.names[app->model.selected]);
-    if (!confirm_delete(app->window, victim)) {
+    /* Stable identity, not a truncated display name (A5).  The same key is
+     * used for confirmation, deletion and list removal. */
+    const char *key = recordlist_key(&app->list, app->model.selected);
+    const char *shown = recordlist_name(&app->list, app->model.selected);
+    if (key == NULL || shown == NULL) {
+        return;
+    }
+    char label[PATH_CAP];
+    snprintf(label, sizeof(label), "%s", shown);
+    if (!confirm_delete(app->window, label)) {
         return;
     }
     SDL_LockMutex(app->lock);
-    audio_stop_playback(app->engine);
+    if (audio_state(app->engine) == AUDIO_STATE_RECORDING) {
+        /* Never tear down the file state while a take is live (A1). */
+        SDL_UnlockMutex(app->lock);
+        ui_set_error(app->ui, "Cannot delete while recording");
+        return;
+    }
+    bool victim_is_active = app->play_key_valid &&
+                            strcmp(key, app->play_key) == 0;
     SDL_UnlockMutex(app->lock);
     char err[256];
-    if (!storage_delete(victim, err, sizeof(err))) {
+    if (!storage_delete(key, err, sizeof(err))) {
         ui_set_error(app->ui, err);
         return;
     }
-    recordlist_remove(&app->list, app->model.selected);
+    /* Stop playback only after a successful delete of the active item.
+     * Deleting B while A plays, or a failed delete, leaves A playing (A5). */
+    if (victim_is_active) {
+        SDL_LockMutex(app->lock);
+        audio_stop_playback(app->engine);
+        SDL_UnlockMutex(app->lock);
+        app->play_key_valid = false;
+    }
+    int idx = recordlist_find(&app->list, key);
+    if (idx >= 0) {
+        recordlist_remove(&app->list, idx);
+    }
+    refresh_files(app); /* rebuild the name/identity view */
     app->model.selected = -1;
-    char toast[REC_NAME_CAP + 16];
-    snprintf(toast, sizeof(toast), "Deleted %s", victim);
+    char toast[PATH_CAP + 16];
+    snprintf(toast, sizeof(toast), "Deleted %s", label);
     ui_set_status(app->ui, toast);
 }
 
@@ -255,15 +335,25 @@ static void handle_action(App *app, UiAction action)
             break;
         }
 #if defined(__ANDROID__)
-        if (!android_permission_granted()) {
-            if (android_request_microphone()) {
-                app->permission_pending = true;
-                ui_set_status(app->ui, "Waiting for microphone permission ...");
-            } else {
-                ui_set_error(app->ui, "Cannot request microphone permission");
-            }
+        /* Already granted in this session: start immediately. Otherwise make
+         * one tokenized request; double-taps are blocked while pending, and a
+         * stale result from an earlier request is rejected by the token check
+         * in the frame loop (B3). */
+        if (android_permission_granted()) {
+            start_recording(app);
             break;
         }
+        if (app->permission_pending) {
+            break;
+        }
+        if (android_request_microphone()) {
+            app->permission_pending = true;
+            app->permission_token = android_microphone_request_id();
+            ui_set_status(app->ui, "Waiting for microphone permission ...");
+        } else {
+            ui_set_error(app->ui, "Cannot request microphone permission");
+        }
+        break;
 #endif
         start_recording(app);
         break;
@@ -294,15 +384,30 @@ static void handle_action(App *app, UiAction action)
         handle_delete(app);
         break;
     case UI_ACTION_CYCLE_INPUT:
+        /* Changing the capture device mid-take would silently change the
+         * WAV's source; refuse while recording (A1). */
+        if (audio_state(app->engine) == AUDIO_STATE_RECORDING) {
+            ui_set_error(app->ui, "Cannot change input while recording");
+            break;
+        }
         cycle_input(app);
         break;
     case UI_ACTION_CHOOSE_FOLDER:
+        /* The recording destination must stay fixed for the whole take (A1). */
+        if (audio_state(app->engine) == AUDIO_STATE_RECORDING) {
+            ui_set_error(app->ui, "Cannot change folder while recording");
+            break;
+        }
         handle_folder(app);
         break;
     case UI_ACTION_ABOUT:
         show_about(app->window);
         break;
     case UI_ACTION_QUIT:
+        /* A single finalizer: any live take is finalized once before the
+         * engine tears down, so exit and Stop share one contract (A3). */
+        finalize_take(app, false);
+        break;
     case UI_ACTION_NONE:
     default:
         break;
@@ -310,24 +415,28 @@ static void handle_action(App *app, UiAction action)
 }
 
 /* WILL_ENTER_BACKGROUND arrives on the Android UI thread, so serialize with
- * the main loop and finalize an in-flight take before the process sleeps. */
+ * the main loop and finalize an in-flight take before the process sleeps.
+ * Same contract as Stop/Quit: exactly one finalization, and the "saved
+ * before background" banner is only shown when the take actually committed
+ * (A3). */
 static bool event_watch(void *userdata, SDL_Event *e)
 {
     App *app = userdata;
     if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) {
         SDL_LockMutex(app->lock);
-        if (audio_state(app->engine) == AUDIO_STATE_RECORDING) {
-            uint64_t frames = 0;
-            char err[256];
-            if (audio_stop_recording(app->engine, &frames, err, sizeof(err))) {
-                practice_take_stop(&app->practice, SDL_GetTicks());
-                if (storage_commit_take(app->rec_name, app->rec_path, err, sizeof(err))) {
-                    snprintf(app->background_name, sizeof(app->background_name), "%s",
-                             app->rec_name);
-                    app->background_stopped = true;
-                }
+        bool was_recording = audio_state(app->engine) == AUDIO_STATE_RECORDING;
+        SDL_UnlockMutex(app->lock);
+        if (was_recording) {
+            bool committed = finalize_take(app, false);
+            SDL_LockMutex(app->lock);
+            if (committed && app->rec_name[0] != '\0' && !app->background_stopped) {
+                snprintf(app->background_name, sizeof(app->background_name), "%s",
+                         app->rec_name);
+                app->background_stopped = true;
             }
+            SDL_UnlockMutex(app->lock);
         }
+        SDL_LockMutex(app->lock);
         audio_stop_playback(app->engine);
         SDL_UnlockMutex(app->lock);
     }
@@ -336,6 +445,14 @@ static bool event_watch(void *userdata, SDL_Event *e)
 
 static bool g_presentation_set;
 static int g_last_canvas_h;
+
+static void clear_presentation_cache(void)
+{
+    /* A new renderer (activity recreation) has no logical presentation set,
+     * even if the canvas height matches the previous renderer (B2). */
+    g_presentation_set = false;
+    g_last_canvas_h = -1;
+}
 #if defined(__ANDROID__)
 /* Set once a folder pick has been observed, so the loop can end after the
  * picker result lands and the activity is gone. */
@@ -416,8 +533,12 @@ static void apply_pending_folder(void)
     bool ok = storage_set_location(uri, storage_is_saf(uri), err, sizeof(err));
     free(uri);
 #else
-    if (!storage_poll_folder()) {
-        return;
+    int poll = storage_poll_folder();
+    if (poll == 0) {
+        return; /* dialog still open */
+    }
+    if (poll < 0) {
+        return; /* canceled: keep the current folder and list silently */
     }
     char err[256];
     bool ok = storage_apply_pending_folder();
@@ -439,10 +560,12 @@ int engine_create(int width, int height)
     }
     memset(&g_app, 0, sizeof(g_app));
     g_smoke_frames = 0;
+    /* g_stop_requested is deliberately NOT cleared here: Java can call
+     * nativeStop() before engine_create() finishes (activity destroy racing
+     * SDL startup). A stop request must survive into the first frame (B2). */
+
     g_paused = false;
     g_running = false;
-    g_stop_requested = false;
-
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "1");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
@@ -458,6 +581,13 @@ int engine_create(int width, int height)
     }
 
 #if defined(__ANDROID__)
+    /* Keep SDL's default block-on-pause behavior: SDL queues the enter-
+     * background event and then blocks the SDL thread while pausing audio.
+     * Our event watch finalizes the local take while the event is being
+     * queued (the documented place to do lifecycle work). Forcing
+     * BLOCK_ON_PAUSE=0 skips SDL's own audio pause and leaves the engine in
+     * an inconsistent state on return to foreground (observed: window renders
+     * but the activity never resumes). So do not override the hint. */
     int win_w = 1280;
     int win_h = 720;
     SDL_DisplayID display = SDL_GetPrimaryDisplay();
@@ -480,6 +610,9 @@ int engine_create(int width, int height)
         fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
         return 1;
     }
+    /* Each SDL renderer starts fresh: don't reuse the old renderer's
+     * "presentation already set" flag (B2). */
+    clear_presentation_cache();
     g_app.renderer =
         g_app.window != NULL ? SDL_CreateRenderer(g_app.window, NULL) : NULL;
     if (g_app.renderer != NULL) {
@@ -543,14 +676,23 @@ void engine_stop(void)
     }
     g_running = false;
     SDL_RemoveEventWatch(event_watch, &g_app);
+    /* Finalize any take still live at teardown (window close, SDL_EVENT_QUIT
+     * or Android native stop) through the same contract as Stop, so the WAV
+     * is committed and counted exactly once and audio_shutdown never has to
+     * guess (A3).  A no-op when the take was already finalized. */
+    finalize_take(&g_app, false);
     audio_shutdown(g_app.engine);
     if (g_app.ui != NULL) {
         ui_destroy(g_app.ui);
     }
     recordlist_free(&g_app.list);
+    free(g_app.names);
+    g_app.names = NULL;
+    g_app.names_cap = 0;
     storage_shutdown();
     if (g_app.renderer != NULL) {
         SDL_DestroyRenderer(g_app.renderer);
+        clear_presentation_cache();
     }
     if (g_app.window != NULL) {
         SDL_DestroyWindow(g_app.window);
@@ -560,6 +702,12 @@ void engine_stop(void)
     memset(&g_app, 0, sizeof(g_app));
     g_created = false;
     g_paused = false;
+    /* Clear the stop request now that this engine instance is fully torn
+     * down, so a recreated Activity's fresh engine does not inherit a stale
+     * stop and exit on its first frame (the "background then return shows a
+     * dead window" failure). A stop that arrives before the *next*
+     * engine_create still takes effect because create does not clear it. */
+    g_stop_requested = false;
     if (g_push_lock != NULL) {
         SDL_DestroyMutex(g_push_lock);
         g_push_lock = NULL;
@@ -637,10 +785,35 @@ void engine_start(void)
                 g_running = false;
                 continue;
             }
+#if SDL_VERSION_ATLEAST(3, 2, 0)
+            if (e.type == SDL_EVENT_AUDIO_DEVICE_ADDED ||
+                e.type == SDL_EVENT_AUDIO_DEVICE_REMOVED ||
+                e.type == SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED) {
+                /* SDL keeps logical IDs for present devices. Re-enumerate;
+                 * if the explicitly selected input vanished, finish the
+                 * live take through the shared finalizer (B3). */
+                SDL_LockMutex(g_app.lock);
+                bool selected_lost = !audio_refresh_devices(g_app.engine);
+                bool recording = audio_state(g_app.engine) == AUDIO_STATE_RECORDING;
+                SDL_UnlockMutex(g_app.lock);
+                refresh_input_label(&g_app);
+                if (selected_lost && recording) {
+                    finalize_take(&g_app, true);
+                    ui_set_error(g_app.ui, "Recording input device was removed");
+                }
+                continue;
+            }
+#endif
+            /* Sync the live audio state into the model before translating
+             * this event, so actions derived from model.audio_state later in
+             * the same batch cannot act on stale state (A1). */
+            g_app.model.audio_state = audio_state(g_app.engine);
             UiAction action = g_app.ui != NULL ? ui_handle_event(g_app.ui, &e, &g_app.model)
                                                 : UI_ACTION_NONE;
             if (action == UI_ACTION_QUIT) {
                 g_running = false;
+                /* Quit wins: drop any trailing events queued in this batch. */
+                break;
             } else if (action != UI_ACTION_NONE) {
                 handle_action(&g_app, action);
             }
@@ -657,10 +830,16 @@ void engine_start(void)
 
 #if defined(__ANDROID__)
         if (g_app.permission_pending) {
+            unsigned id = 0;
             bool granted = false;
-            if (android_storage_take_microphone_result(&granted)) {
+            if (android_microphone_result_ready(&id, &granted)) {
+                bool matches = id == g_app.permission_token;
                 g_app.permission_pending = false;
-                if (granted) {
+                /* A result from a cancelled/expired request must not start
+                 * a take, even if it arrives while a new request is active. */
+                if (!matches) {
+                    android_storage_take_microphone_result(&granted);
+                } else if (granted) {
                     start_recording(&g_app);
                 } else {
                     ui_set_error(g_app.ui, "Microphone permission denied");
@@ -685,8 +864,8 @@ void engine_start(void)
             stop_recording(&g_app);
         }
 
-        g_app.model.files = (const char *const *)g_app.list.names;
         g_app.model.file_count = g_app.list.count;
+        g_app.model.files = g_app.names;
         g_app.model.audio_state = audio_state(g_app.engine);
         uint64_t now = SDL_GetTicks();
         g_app.model.recording_ms =

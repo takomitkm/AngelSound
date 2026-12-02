@@ -16,9 +16,16 @@ void storage_shutdown(void);
 const char *storage_display(void);
 bool storage_list(RecordList *out, char *err, size_t errcap);
 bool storage_make_name(char *name, size_t cap);
+/* staging path for the new take (app-specific temp name, never matches the
+ * recording scan).  The final name is only published in storage_commit_take. */
 bool storage_take_path(const char *name, char *path, size_t cap, char *err,
                        size_t errcap);
-bool storage_commit_take(const char *name, const char *path, char *err, size_t errcap);
+/* Publish the staged file under a non-overwriting primitive.  `name` is the
+ * suggested final name; `final_name` receives the real one (may carry a
+ * numeric suffix when a collision was resolved).  On failure the staged file
+ * is kept as a recoverable copy. */
+bool storage_commit_take(const char *name, const char *path, char *final_name,
+                         size_t final_cap, char *err, size_t errcap);
 bool storage_playback_path(const char *name, char *path, size_t cap, char *err,
                            size_t errcap);
 bool storage_delete(const char *name, char *err, size_t errcap);

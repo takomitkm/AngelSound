@@ -21,3 +21,11 @@ add_test(NAME ui_layout COMMAND test_ui_layout)
 add_executable(test_audio_format test_audio_format.c)
 target_link_libraries(test_audio_format PRIVATE angelsound_audio)
 add_test(NAME audio_format COMMAND test_audio_format)
+
+# A1: engine state machine / ownership contract on the SDL dummy audio driver.
+add_executable(test_audio_engine test_audio_engine.c)
+target_link_libraries(test_audio_engine PRIVATE angelsound_audio)
+add_test(NAME audio_engine COMMAND test_audio_engine)
+# Guard against a hang on a runner without a usable audio backend: fail fast
+# instead of blocking the whole CI job until its 30-minute cap.
+set_tests_properties(audio_engine PROPERTIES TIMEOUT 60)

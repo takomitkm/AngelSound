@@ -19,6 +19,10 @@ typedef struct {
      * data length past UINT32_MAX - 36.  The file stays valid (truncated);
      * the caller decides whether that is an error or a hard stop. */
     bool limit_reached;
+    /* Latched on the first failed write/flush: once set, close() reports
+     * failure no matter what later header writes do, so a damaged file is
+     * never reported as a saved take (A3). */
+    bool write_failed;
     uint16_t channels;
     uint32_t sample_rate;
     uint16_t bits_per_sample;
@@ -41,10 +45,20 @@ void wav_format_header(uint8_t header[WAV_HEADER_SIZE], uint32_t data_bytes,
 bool wav_writer_open(WavWriter *w, const char *path, uint16_t channels,
                      uint32_t sample_rate, uint16_t bits_per_sample, bool is_float,
                      char *err, size_t errcap);
+/* Like wav_writer_open but creates the file exclusively (fails if the path
+ * already exists), for a no-clobber staged take. */
+bool wav_writer_open_exclusive(WavWriter *w, const char *path, uint16_t channels,
+                              uint32_t sample_rate, uint16_t bits_per_sample,
+                              bool is_float, char *err, size_t errcap);
 bool wav_writer_write(WavWriter *w, const void *data, size_t bytes);
 bool wav_writer_close(WavWriter *w);
 
 bool wav_read(const char *path, WavAudio *out, char *err, size_t errcap);
 void wav_audio_free(WavAudio *a);
+
+/* Test-only: make the next wav_writer_write() report a short write (1 byte
+ * of an N-byte request), so the latched-error contract can be verified
+ * without a special filesystem. No effect on normal runs. */
+void wav_test_fail_next_write(void);
 
 #endif /* ANGELSOUND_WAV_H */

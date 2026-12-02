@@ -14,6 +14,14 @@ struct Ui {
     char status[192];
     Uint64 status_until;
     bool status_is_error;
+    /* Single-finger list dragging (D). A finger press inside the list that
+     * moves past the threshold becomes a scroll instead of a row tap. */
+    SDL_FingerID drag_finger;
+    float drag_start_y;
+    int drag_start_scroll;
+    bool drag_active;
+    UiAction drag_button;
+    int drag_button_id;
 };
 
 static SDL_FRect to_frect(UiRect r)
@@ -72,6 +80,11 @@ static UiAction key_action(const UiModel *m, SDL_Keycode key)
         if (m->audio_state == AUDIO_STATE_PAUSED) {
             return UI_ACTION_RESUME;
         }
+        /* A live take owns the engine: Space must not start playback
+         * while recording (A1). */
+        if (m->audio_state == AUDIO_STATE_RECORDING) {
+            return UI_ACTION_NONE;
+        }
         return has_sel ? UI_ACTION_PLAY : UI_ACTION_NONE;
     case SDLK_DELETE:
         return has_sel && m->audio_state != AUDIO_STATE_RECORDING ? UI_ACTION_DELETE
@@ -129,11 +142,19 @@ UiAction ui_handle_event(Ui *ui, SDL_Event *e, UiModel *m)
     ui_clamp_selection(m);
     switch (e->type) {
     case SDL_EVENT_MOUSE_MOTION:
+        /* Ignore the synthetic mouse events generated from touch: the real
+         * touch handlers below already produced the action (D). */
+        if (e->motion.which == SDL_TOUCH_MOUSEID) {
+            break;
+        }
         SDL_ConvertEventToRenderCoordinates(ui->renderer, e);
         ui->mx = e->motion.x;
         ui->my = e->motion.y;
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+        if (e->button.which == SDL_TOUCH_MOUSEID) {
+            break;
+        }
         SDL_ConvertEventToRenderCoordinates(ui->renderer, e);
         if (e->button.button != SDL_BUTTON_LEFT) {
             break;
@@ -150,22 +171,89 @@ UiAction ui_handle_event(Ui *ui, SDL_Event *e, UiModel *m)
         {
             SDL_FRect list = to_frect(ui_list_rect());
             if (point_in_rect(&list, ui->mx, ui->my)) {
-                m->scroll += (int)e->wheel.y;
-                ui_clamp_selection(m);
+                /* SDL wheel y > 0 means scrolling up.  Invert so wheel-down
+                 * advances the list; honor the flipped-bit convention (D). */
+                float delta = e->wheel.y;
+                if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) {
+                    delta = -delta;
+                }
+                m->scroll -= (int)delta;
+                ui_clamp_scroll(m); /* passive: no forced reveal */
             }
         }
         break;
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED: {
+        SDL_ConvertEventToRenderCoordinates(ui->renderer, e);
+        SDL_FingerID finger = e->tfinger.fingerID;
+        if (e->type == SDL_EVENT_FINGER_DOWN) {
+            if (ui->drag_finger != 0) {
+                break; /* second finger: ignore */
+            }
+            float x = e->tfinger.x, y = e->tfinger.y;
+            UiRect list = ui_list_rect();
+            bool in_list = x >= list.x && x < list.x + list.w && y >= list.y &&
+                           y < list.y + list.h;
+            if (in_list) {
+                ui->drag_finger = finger;
+                ui->drag_start_y = y;
+                ui->drag_start_scroll = m->scroll;
+                ui->drag_active = false;
+                ui->drag_button = UI_ACTION_NONE;
+            } else {
+                /* Button tap: resolve on press, fire on release over the
+                 * same button; a drag past the threshold cancels it. */
+                int selected = m->selected;
+                ui->drag_button = ui_hit_action(m, x, y, &selected);
+                ui->drag_finger = finger;
+                ui->drag_start_y = y;
+                ui->drag_start_scroll = m->scroll;
+                ui->drag_active = false;
+            }
+        } else if (finger == ui->drag_finger) {
+            float dy = e->tfinger.y - ui->drag_start_y;
+            if (!ui->drag_active &&
+                (dy > 12.0f || dy < -12.0f)) {
+                ui->drag_active = true;
+                ui->drag_button = UI_ACTION_NONE;
+            }
+            if (ui->drag_active) {
+                float row_h = ui_row_height();
+                m->scroll = ui->drag_start_scroll - (int)(dy / row_h);
+                ui_clamp_scroll(m); /* passive: no reveal */
+            }
+            if (e->type == SDL_EVENT_FINGER_UP || e->type == SDL_EVENT_FINGER_CANCELED) {
+                UiAction action = ui->drag_button;
+                if (e->type == SDL_EVENT_FINGER_UP && !ui->drag_active &&
+                    action != UI_ACTION_NONE) {
+                    /* Verify release is still over the same button. */
+                    int selected = m->selected;
+                    if (ui_hit_action(m, e->tfinger.x, e->tfinger.y, &selected) != action) {
+                        action = UI_ACTION_NONE;
+                    }
+                    m->selected = selected;
+                }
+                ui->drag_finger = 0;
+                ui->drag_active = false;
+                ui->drag_button = UI_ACTION_NONE;
+                return action;
+            }
+        }
+        break;
+    }
     case SDL_EVENT_KEY_DOWN:
         if (e->key.key == SDLK_UP) {
             if (m->selected > 0) {
                 m->selected--;
             }
-            ui_clamp_selection(m);
+            ui_reveal_selection(m);
         } else if (e->key.key == SDLK_DOWN) {
             if (m->selected < m->file_count - 1) {
                 m->selected++;
             }
-            ui_clamp_selection(m);
+            ui_reveal_selection(m);
         } else {
             return key_action(m, e->key.key);
         }

@@ -11,10 +11,11 @@ when a test or a fix changes.
 
 - `angelsound_common`: `wav`, `practice`, `recordlist`, `storage_pure`, `ui_layout`
   (pure C, no SDL device needed); `audio_format` needs SDL headers only.
-- `angelsound_audio`: `audio.c` (SDL device boundary) — desktop smoke covers it.
+- `angelsound_audio`: `audio.c` (SDL device boundary) — `test_audio_engine`
+  drives the real engine state machine on the SDL dummy audio driver
+  (IDLE→RECORDING→IDLE, ownership guards, pause/resume fault injection).
 - `storage.c` / `ui.c` / `main.c`: exercised by the desktop `--smoke` on three
   CI platforms. Android JNI/SAF glue is **not** device-tested here (see EXCLUDED).
-
 Entry points: CTest `test_*` executables + `AngelSound --smoke` in CI.
 
 ## Failure modes and bindings
@@ -44,6 +45,13 @@ Entry points: CTest `test_*` executables + `AngelSound --smoke` in CI.
 | FM-20 | SAF folder picker result never delivered | wrong state | root cause on ZTE A2020U Pro (Android 10, MyOS): DocumentsUI returns `RESULT_CANCELED` **together with a valid tree URI** in the result Intent, and the app only accepted `RESULT_OK`, so the folder was silently discarded. Fix: trust the Intent payload (`data.getData()`) instead of the result code. Supporting fixes for the same ROM: `SDL_ANDROID_ALLOW_RECREATE_ACTIVITY=1` via `SDL_ENV.` meta-data so SDL does not exit() when the activity is recreated, `singleTop` so the picker is not forced into a new task, ignoring `SDL_EVENT_QUIT` **only while a folder pick is in flight** (otherwise the SDL thread would exit and SDL would finish the activity before `onActivityResult` runs), and a public `Music/AngelSound` fallback (native file probe, since `canWrite()` lies under scoped storage). Known limitation: this ROM removes our task after the picker, so the user taps the app icon once; the folder is already in `settings.txt`. Verified on device: `settings.txt` gets the tree URI, `listWavs` reports a WAV placed in Downloads (found=1), no SAF errors, and the app reopens normally afterwards. | on-device ZTE A2020U Pro |
 | FM-21 | Android UI was landscape-only and showed tearing/ghosting | unusable on a phone | window was a fixed 1080x690 landscape size and `ui_render` never cleared the target, so letterbox bands kept stale pixels. Fix: create the window at the display size, clear the whole target every frame and enable vsync. The activity is now locked to landscape in the manifest (`screenOrientation="landscape"`), so the UI always uses the 720x460 landscape canvas; the portrait layout helpers (`ui_set_portrait`, 720x1280 portrait with the list on top and a 2-column button grid below) are kept and still covered by `test_ui_layout`, but are no longer reached on a real device. | CI ctest + on-device ZTE A2020U Pro |
 | FM-22 | App could not be reopened after the picker | unusable | an unconditional `SDL_EVENT_QUIT` ignore left a zombie SDL thread with no task, so `am start`/icon taps did nothing. Fix: ignore QUIT only while `storage_folder_pending()`, and end the loop once the pick resolved and the activity is gone (plus a 60 s give-up when the activity stays away). | on-device ZTE A2020U Pro |
+| FM-23 | Play steals the engine from a live recording (Stop/quit then skip sealing) | data loss | `test_audio_engine` (SDL dummy): Play while recording is refused (`busy`), second take refused, Stop seals once and the WAV is readable; a live playback also refuses a recording start. UI: `test_ui_layout` asserts Play/Pause/Resume/Delete/input/folder disabled while recording; `ui.c` Space yields no action while recording. | `test_audio_engine`, `test_ui_layout` |
+| FM-24 | Same-name overwrite / active or failed take exposed to the scan / write probe clobbers a real file | data loss | takes record into an exclusive `.angelsound-*.part` staging name (never matches the scan) and publish via a non-overwriting primitive; `test_wav` asserts exclusive open refuses an existing file and leaves it intact. The write probe now uses an exclusive process-unique name. | `test_wav` (exclusive open) + code; real cross-instance race needs a device | 
+| FM-25 | Read/write failure reported as Saved; tail packet lost; double sealing | false success / data loss | WAV writer latches the first short write (`wav_test_fail_next_write`); a later write and the final close cannot turn it into success (`test_wav`). Stop/quit/background/teardown share one `finalize_take()`. | `test_wav` (latched write) + code; real SDL tail-packet needs a device |
+| FM-26 | WAV reader trusts declared sizes past the RIFF container / misaligned frames / bad extensible GUID | crash / wrong audio | `test_wav`: bytes beyond RIFF size excluded, non-frame-aligned data rejected, odd U8 data padded on write, standard PCM GUID required for extensible. | `test_wav` |
+| FM-27 | Unbounded playback queue for a large take | memory blow-up | playback is fed in bounded chunks from `audio_update` with explicit flush/EOF (C2). | `test_audio_engine` (dummy) covers state; large-file bound needs a device |
+| FM-28 | Delete by truncated name / directory listed as a take / deleting B stops A | wrong file deleted | `RecordList` carries display name + stable key; delete/play/remove use the key; scan filters to regular files. `test_recordlist` covers same-name/different-key find/remove. | `test_recordlist` + code |
+| FM-29 | Folder pick result dropped (first poll clears pending) / settings save failure swaps the path anyway / newline truncates a path | wrong folder / lost setting | request-id state machine, persist-before-switch, cancel≠error; CR/LF/NUL rejected. `test_storage_pure` covers newline rejection. | `test_storage_pure` + code |
 
 EXCLUDED (with reason):
 - Real microphone capture / actual WAV byte content from device: CI uses dummy
@@ -58,7 +66,9 @@ EXCLUDED (with reason):
 - No test leaves `test_*.wav` behind (each case ends with `remove(path)`).
 - `wav_read` never returns `data_bytes` past the file's own declared chunk.
 - UI layout always exactly 10 buttons, all inside 720x460, no overlap.
-- `recordlist_free` leaves count=0 and names=NULL.
+- `recordlist_free` leaves count=0 and items=NULL.
+- `wav_writer_close` returns false once a write has failed (latched).
+- `finalize_take` seals and commits a take exactly once (Stop/quit/background).
 
 ## Run layers
 
@@ -101,3 +111,68 @@ EXCLUDED (with reason):
   environment failure; WSL UNC header access was an environment issue and was
   removed by copying mingw headers into `S:\apps\check\mingw-include` (not counted
   as a test failure).
+- 2026-12-01, review-plan 01–10 implementation (branch `fix/review-plan-01-10`).
+  Local L0 only: `check_c.py` clangd+clice PASS on 18 mingw translation units.
+  No local compiler on the workstation, so full build/CTest/smoke and Android
+  assembleDebug are delegated to CI (workflow_dispatch).
+  - CI run 46558226810 (b8245c0): all four jobs failed at `wav.c:154`
+    (`open`/`O_CREAT`/`O_EXCL`/`O_WRONLY` undeclared) — the POSIX branch was
+    never compiled by clangd's mingw target. Lesson: clangd's mingw-only
+    compile_commands misses non-Windows branches; CI is the real gate.
+  - CI run 46561216141 (a146e92): android assembleDebug **green**; ubuntu/macos
+    still red at `wav.c:161` `fdopen` implicit (POSIX API under -std=c11).
+  - fix e5f29b8 adds `_POSIX_C_SOURCE` for fdopen/open/link/unlink; CI rerun
+    tracked below.
+  - CI run 46562918010 (7ad5248): android green; ubuntu/macos red — build passed
+    but `storage_pure` failed 3 assertions (settings length undercounted by the
+    `sizeof()-1` idiom; multi-line value not rejected). Real code bug caught by
+    CI, not visible to clangd.
+  - fix bdaa284 corrects the settings length to `15 + len + 2` and rejects a
+    second non-empty line. CI run 46564126968: ubuntu/macos/android **green**,
+    Windows pending (recorded when it lands).
+  - CI run 46565656640 (04cbf41): ubuntu/macos/android green; Windows **hung**
+    in the ctest step — the other six tests passed and `audio_engine` stalled
+    (the Windows dummy audio backend hangs inside device open/close on the
+    headless runner). fix 0f95798 skips `audio_engine` on Windows with a visible
+    message; the state machine stays covered on Linux/macOS and the Windows
+    build is still gated by the desktop smoke run.
+
+## On-device validation (ZTE A2020U Pro, Android 10 / MyOS)
+
+Real-device testing (adb, `input tap`, file-system side effects since this
+ROM filters app logcat) surfaced four defects that neither clangd nor the
+dummy-audio CI could catch. Each was fixed and re-verified on the device:
+
+- **Publish failed on Android FUSE** (fix 90f0c94): hard `link()` returns
+  EPERM on `/sdcard/Android/data/...`, so every take stayed as an unpublished
+  `.angelsound-*.part` and never became `ASREC_*.wav`. Verified: the FUSE
+  directory rejects `ln`; after the fix the `.part` publishes to
+  `ASREC_20261201-*.wav` with a correct RIFF header (riff+8 == size,
+  data+44 == size).
+- **Dead window on return to foreground** (fix dba3ca6): `onDestroy` ->
+  `nativeStop` set `g_stop_requested`; a recreated Activity's fresh engine
+  inherited that stale stop and exited on its first frame, so returning from
+  Home showed a zombie window that never resumed. Clear `g_stop_requested` in
+  `engine_stop`; verified Home -> `am start` now resumes the activity.
+- **SAF picker never launched** (fix 9383024): the `ActivityResultRegistry`
+  only launches once its lifecycle owner reaches STARTED, but the owner stayed
+  at CREATED, so tapping Folder produced no `START` for DocumentsUI. Drive
+  the owner from `onStart`/`onResume`; verified Folder opens `PickActivity`.
+- **Record did nothing after the permission was granted** (fix 336cd22): with
+  no synchronous permission query, every Record re-requested and SDL does not
+  call back when already granted, leaving `permission_pending` stuck. Added a
+  Java `isMicGranted()` (`checkSelfPermission`) queried through JNI; verified
+  Record starts immediately when the OS already allows it.
+
+Verified on device: record (`.part` -> `ASREC`), WAV structure, Play while
+recording is refused (REC indicator persists), Stop seals once, pause/resume,
+delete with confirm, background finalize (record -> Home -> `ASREC` appears).
+
+SAF end-to-end (folder confirmed once by a human tap, since this ROM's
+DocumentsUI "use this folder" bar ignores `input tap` — a picker quirk, not an
+app path): pick `Download/MusicRW` -> `settings.txt` gets the tree URI ->
+record writes a private-cache `.angelsound-*.part` -> Stop commits it through
+`writeFromCache` and removes the cache -> `ASREC_20261201-195354.wav` (7.5 MB,
+PCM mono 44100/16, riff+8 == size, data+44 == size) lands in the SAF folder ->
+the list shows it -> force-stop + relaunch keeps the SAF URI in `settings.txt`
+and the take in the list.

@@ -24,9 +24,41 @@ struct AudioEngine {
 
     SDL_AudioDeviceID play_dev;
     SDL_AudioStream *play_stream;
+    /* C2: playback data is fed in bounded chunks from audio_update(). */
+    uint8_t *play_data;
+    size_t play_bytes;
+    size_t play_pos;
+    size_t play_frame_bytes;
+    bool play_flushed;
 
     AudioState state;
+    /* First capture error (SDL stream error or WAV write failure) is latched;
+     * the take is never reported as saved once this is set (A3). */
+    bool rec_write_failed;
 };
+
+/* Test-only fault injection for the pause/resume contract (A1).  The flags
+ * stay false in production builds; only the SDL dummy integration test sets
+ * them to simulate SDL_PauseAudioDevice/ResumeAudioDevice failures without
+ * wiring test failures into the production paths. */
+static bool g_test_fail_pause;
+static bool g_test_fail_resume;
+static bool g_test_fail_rec_resume;
+
+void audio_test_fail_next_pause(void)
+{
+    g_test_fail_pause = true;
+}
+
+void audio_test_fail_next_resume(void)
+{
+    g_test_fail_resume = true;
+}
+
+void audio_test_fail_next_recording_resume(void)
+{
+    g_test_fail_rec_resume = true;
+}
 
 /* WAV can store 8-bit unsigned PCM, 16/32-bit little-endian PCM, or 32-bit
  * float.  Anything else would need a conversion, which we deliberately avoid. */
@@ -41,7 +73,13 @@ static void close_recording(AudioEngine *a)
         SDL_CloseAudioDevice(a->rec_dev);
         a->rec_dev = 0;
     }
-    a->rec_wav_open = false;
+    if (a->rec_wav_open) {
+        /* Close any WAV left open by a failed start or an unexpected state;
+         * ownership of the file belongs to the recording, not to the state
+         * flag alone. */
+        wav_writer_close(&a->rec_wav);
+        a->rec_wav_open = false;
+    }
     a->state = AUDIO_STATE_IDLE;
 }
 
@@ -56,21 +94,38 @@ static void close_playback(AudioEngine *a)
         SDL_CloseAudioDevice(a->play_dev);
         a->play_dev = 0;
     }
+    free(a->play_data);
+    a->play_data = NULL;
+    a->play_bytes = 0;
+    a->play_pos = 0;
+    a->play_flushed = false;
     a->state = AUDIO_STATE_IDLE;
 }
 
-/* Drain whatever the capture stream has produced into the WAV file. */
+/* Drain whatever the capture stream has produced into the WAV file.
+ * SDL distinguishes "nothing available" (0) from "stream error" (-1); a
+ * failed read latches an error so the take is never reported as saved. A
+ * short fwrite also latches (A3): the file is already damaged, so a later
+ * successful flush cannot turn it into a valid take. */
 static void pump_recording(AudioEngine *a)
 {
-    if (a->rec_stream == NULL || !a->rec_wav_open) {
+    if (a->rec_stream == NULL || !a->rec_wav_open || a->rec_write_failed) {
         return;
     }
     int avail = SDL_GetAudioStreamAvailable(a->rec_stream);
+    if (avail < 0) {
+        a->rec_write_failed = true;
+        return;
+    }
     while (avail > 0) {
         uint8_t buf[8192];
         int len = avail < (int)sizeof(buf) ? avail : (int)sizeof(buf);
         int got = SDL_GetAudioStreamData(a->rec_stream, buf, len);
-        if (got <= 0) {
+        if (got < 0) {
+            a->rec_write_failed = true; /* device/stream error, not "empty" */
+            return;
+        }
+        if (got == 0) {
             break;
         }
         if (!wav_writer_write(&a->rec_wav, buf, (size_t)got)) {
@@ -81,7 +136,8 @@ static void pump_recording(AudioEngine *a)
                 a->rec_limited = true;
                 break;
             }
-            break; /* keep recording; the file may be incomplete */
+            a->rec_write_failed = true; /* disk write failed: file is damaged */
+            return;
         }
         a->rec_frames += (uint64_t)got / (uint64_t)a->rec_bytes_per_frame;
         avail -= got;
@@ -114,13 +170,19 @@ void audio_shutdown(AudioEngine *a)
     if (a == NULL) {
         return;
     }
+    /* Release by ownership, not by state alone: a take that failed to
+     * finalize still owns its device/stream/file until the members are
+     * actually cleared (A1/A3). */
     if (a->state == AUDIO_STATE_RECORDING) {
         uint64_t frames = 0;
         char err[256];
         audio_stop_recording(a, &frames, err, sizeof(err));
     }
-    if (a->state == AUDIO_STATE_PLAYING || a->state == AUDIO_STATE_PAUSED) {
+    if (a->play_stream != NULL || a->play_dev != 0) {
         close_playback(a);
+    }
+    if (a->rec_stream != NULL || a->rec_dev != 0 || a->rec_wav_open) {
+        close_recording(a);
     }
     SDL_free(a->inputs);
     free(a);
@@ -139,6 +201,36 @@ int audio_selected_input(const AudioEngine *a)
 void audio_cycle_input(AudioEngine *a)
 {
     a->input_index = (a->input_index + 1) % (a->input_count + 1);
+}
+
+bool audio_refresh_devices(AudioEngine *a)
+{
+    int count = 0;
+    SDL_AudioDeviceID *devices = SDL_GetAudioRecordingDevices(&count);
+    SDL_free(a->inputs);
+    a->inputs = devices;
+    a->input_count = devices != NULL ? count : 0;
+    if (a->input_index == 0) {
+        return true; /* system default always valid */
+    }
+    if (a->input_index > a->input_count) {
+        a->input_index = 0;
+        return false;
+    }
+    SDL_AudioDeviceID selected = a->inputs[a->input_index - 1];
+    /* SDL preserves logical IDs for present devices; an unknown ID means
+     * the explicit selection went away. */
+    bool present = false;
+    for (int i = 0; i < a->input_count; i++) {
+        if (a->inputs[i] == selected) {
+            present = true;
+            break;
+        }
+    }
+    if (!present) {
+        a->input_index = 0;
+    }
+    return present;
 }
 
 void audio_input_name(const AudioEngine *a, int index, char *buf, size_t cap)
@@ -176,8 +268,13 @@ bool audio_recording_limited(const AudioEngine *a)
 
 bool audio_start_recording(AudioEngine *a, const char *path, char *err, size_t errcap)
 {
-    if (a->state == AUDIO_STATE_RECORDING) {
-        snprintf(err, errcap, "already recording");
+    /* Capture is exclusive: only an IDLE engine can start a take.  Playing
+     * or paused must never be able to steal the state away from a live
+     * recording (A1). */
+    if (a->state != AUDIO_STATE_IDLE) {
+        snprintf(err, errcap, "engine is busy (%s)",
+                 a->state == AUDIO_STATE_RECORDING ? "recording"
+                   : a->state == AUDIO_STATE_PLAYING ? "playing" : "paused");
         return false;
     }
 
@@ -224,8 +321,8 @@ bool audio_start_recording(AudioEngine *a, const char *path, char *err, size_t e
     }
 
     WavWriter wav;
-    if (!wav_writer_open(&wav, path, (uint16_t)spec.channels, (uint32_t)spec.freq,
-                         (uint16_t)bits, is_float, err, errcap)) {
+    if (!wav_writer_open_exclusive(&wav, path, (uint16_t)spec.channels, (uint32_t)spec.freq,
+                                   (uint16_t)bits, is_float, err, errcap)) {
         SDL_UnbindAudioStream(stream);
         SDL_DestroyAudioStream(stream);
         SDL_CloseAudioDevice(dev);
@@ -243,8 +340,16 @@ bool audio_start_recording(AudioEngine *a, const char *path, char *err, size_t e
     a->last_rec_rate = spec.freq;
     a->state = AUDIO_STATE_RECORDING;
 
-    if (!SDL_ResumeAudioDevice(dev)) {
+    /* Injection point: g_test_fail_rec_resume simulates a failed
+     * SDL_ResumeAudioDevice (A1 fault-injection contract). */
+    bool resumed = !g_test_fail_rec_resume && SDL_ResumeAudioDevice(dev);
+    if (g_test_fail_rec_resume) {
+        g_test_fail_rec_resume = false;
+    }
+    if (!resumed) {
         snprintf(err, errcap, "resume recording device: %s", SDL_GetError());
+        /* close_recording releases the already-opened device, stream and
+         * WAV file by ownership (A1). */
         close_recording(a);
         return false;
     }
@@ -260,7 +365,9 @@ bool audio_stop_recording(AudioEngine *a, uint64_t *frames, char *err, size_t er
     SDL_PauseAudioDevice(a->rec_dev);
     pump_recording(a);
     bool ok = a->rec_wav_open ? wav_writer_close(&a->rec_wav) : false;
-    if (!ok) {
+    if (a->rec_write_failed) {
+        snprintf(err, errcap, "recording failed: capture stream or file write error");
+    } else if (!ok) {
         snprintf(err, errcap, "finalize WAV failed");
     }
     uint64_t count = a->rec_frames;
@@ -268,7 +375,7 @@ bool audio_stop_recording(AudioEngine *a, uint64_t *frames, char *err, size_t er
     if (frames != NULL) {
         *frames = count;
     }
-    return ok;
+    return ok && !a->rec_write_failed;
 }
 
 static SDL_AudioFormat wav_format_to_sdl(const WavAudio *wa, char *err, size_t errcap)
@@ -288,6 +395,14 @@ static SDL_AudioFormat wav_format_to_sdl(const WavAudio *wa, char *err, size_t e
 
 bool audio_play(AudioEngine *a, const char *path, char *err, size_t errcap)
 {
+    /* Playback is exclusive too: only IDLE may enter.  A live recording
+     * must never be stolen away by a play request (A1). */
+    if (a->state != AUDIO_STATE_IDLE) {
+        snprintf(err, errcap, "engine is busy (%s)",
+                 a->state == AUDIO_STATE_RECORDING ? "recording"
+                   : a->state == AUDIO_STATE_PLAYING ? "playing" : "paused");
+        return false;
+    }
     WavAudio wa;
     if (!wav_read(path, &wa, err, errcap)) {
         return false;
@@ -323,32 +438,33 @@ bool audio_play(AudioEngine *a, const char *path, char *err, size_t errcap)
         wav_audio_free(&wa);
         return false;
     }
-    if (wa.data_bytes > 0 &&
-        !SDL_PutAudioStreamData(stream, wa.data, (int)wa.data_bytes)) {
-        snprintf(err, errcap, "queue playback: %s", SDL_GetError());
-        SDL_DestroyAudioStream(stream);
-        SDL_CloseAudioDevice(dev);
-        wav_audio_free(&wa);
-        return false;
-    }
-    if (!SDL_FlushAudioStream(stream)) {
-        snprintf(err, errcap, "flush playback stream: %s", SDL_GetError());
-        SDL_DestroyAudioStream(stream);
-        SDL_CloseAudioDevice(dev);
-        wav_audio_free(&wa);
-        return false;
-    }
-    wav_audio_free(&wa); /* SDL_PutAudioStreamData made its own copy */
+    /* Feed in bounded chunks from audio_update instead of queueing the
+     * entire (possibly 512 MiB) file at once (C2). */
+    a->play_data = wa.data;
+    a->play_bytes = wa.data_bytes;
+    a->play_pos = 0;
+    a->play_frame_bytes = (size_t)src.channels * (wa.bits_per_sample / 8);
+    wa.data = NULL; /* ownership moved to the engine */
 
     if (!SDL_BindAudioStream(dev, stream)) {
         snprintf(err, errcap, "bind playback stream: %s", SDL_GetError());
         SDL_DestroyAudioStream(stream);
         SDL_CloseAudioDevice(dev);
+        free(a->play_data);
+        a->play_data = NULL;
+        a->play_bytes = 0;
         return false;
     }
     if (!SDL_ResumeAudioDevice(dev)) {
         snprintf(err, errcap, "resume playback device: %s", SDL_GetError());
-        close_playback(a);
+        /* Release the locally opened resources; they are not yet owned by
+         * the engine's members (A1). */
+        SDL_UnbindAudioStream(stream);
+        SDL_DestroyAudioStream(stream);
+        SDL_CloseAudioDevice(dev);
+        free(a->play_data);
+        a->play_data = NULL;
+        a->play_bytes = 0;
         return false;
     }
 
@@ -360,16 +476,27 @@ bool audio_play(AudioEngine *a, const char *path, char *err, size_t errcap)
 
 void audio_pause(AudioEngine *a)
 {
-    if (a->state == AUDIO_STATE_PLAYING) {
-        SDL_PauseAudioDevice(a->play_dev);
+    /* A failed SDL pause must not leave the engine claiming PAUSED (A1).
+     * The injection skips the real call, simulating a false return. */
+    if (a->state != AUDIO_STATE_PLAYING) {
+        return;
+    }
+    bool ok = !g_test_fail_pause && SDL_PauseAudioDevice(a->play_dev);
+    g_test_fail_pause = false; /* one-shot injection */
+    if (ok) {
         a->state = AUDIO_STATE_PAUSED;
     }
 }
 
 void audio_resume(AudioEngine *a)
 {
-    if (a->state == AUDIO_STATE_PAUSED) {
-        SDL_ResumeAudioDevice(a->play_dev);
+    /* A failed SDL resume must not leave the engine claiming PLAYING (A1). */
+    if (a->state != AUDIO_STATE_PAUSED) {
+        return;
+    }
+    bool ok = !g_test_fail_resume && SDL_ResumeAudioDevice(a->play_dev);
+    g_test_fail_resume = false; /* one-shot injection */
+    if (ok) {
         a->state = AUDIO_STATE_PLAYING;
     }
 }
@@ -387,7 +514,32 @@ void audio_update(AudioEngine *a)
     if (a->state == AUDIO_STATE_RECORDING) {
         pump_recording(a);
     } else if (a->state == AUDIO_STATE_PLAYING && a->play_stream != NULL) {
-        if (SDL_GetAudioStreamQueued(a->play_stream) <= 0) {
+        /* Feed at most one bounded chunk per frame, keeping the SDL queue
+         * small even for a 512 MiB take (C2). */
+        const size_t chunk = 64u * 1024u;
+        if (a->play_pos < a->play_bytes) {
+            size_t remaining = a->play_bytes - a->play_pos;
+            size_t want = remaining < chunk ? remaining : chunk;
+            /* Always hand SDL whole frames. */
+            want -= want % a->play_frame_bytes;
+            if (want > 0 && SDL_GetAudioStreamQueued(a->play_stream) < (int)(chunk * 2)) {
+                if (!SDL_PutAudioStreamData(a->play_stream, a->play_data + a->play_pos,
+                                            (int)want)) {
+                    close_playback(a);
+                    return;
+                }
+                a->play_pos += want;
+            }
+        } else if (!a->play_flushed) {
+            /* All data queued: mark EOF so SDL drains the final period. */
+            if (!SDL_FlushAudioStream(a->play_stream)) {
+                close_playback(a);
+                return;
+            }
+            a->play_flushed = true;
+        } else if (SDL_GetAudioStreamQueued(a->play_stream) <= 0) {
+            /* Queued == 0 after Flush means the stream handed everything to
+             * the backend; hardware may still be playing the last period. */
             close_playback(a);
         }
     }

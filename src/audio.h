@@ -31,6 +31,11 @@ void audio_shutdown(AudioEngine *a);
 int audio_input_choices(const AudioEngine *a);
 int audio_selected_input(const AudioEngine *a);
 void audio_cycle_input(AudioEngine *a);
+
+/* Re-enumerate capture devices after an SDL device event.  Returns true if
+ * the currently selected device is still present; otherwise the selection
+ * falls back to the system default (B3). */
+bool audio_refresh_devices(AudioEngine *a);
 void audio_input_name(const AudioEngine *a, int index, char *buf, size_t cap);
 
 AudioState audio_state(const AudioEngine *a);
@@ -49,6 +54,13 @@ bool audio_play(AudioEngine *a, const char *path, char *err, size_t errcap);
 void audio_pause(AudioEngine *a);
 void audio_resume(AudioEngine *a);
 void audio_stop_playback(AudioEngine *a);
+
+/* Test-only: force the next audio_pause()/audio_resume() to simulate a failed
+ * SDL call, so the state-preserving contract can be verified without wiring
+ * fault injection into the production paths.  No effect on normal runs. */
+void audio_test_fail_next_pause(void);
+void audio_test_fail_next_resume(void);
+void audio_test_fail_next_recording_resume(void);
 
 /* Call once per frame: drains recorded audio into the WAV file and detects
  * end of playback. */

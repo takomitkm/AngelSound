@@ -21,9 +21,12 @@ void android_storage_queue_folder(const char *uri);
 void android_storage_queue_microphone(bool granted);
 bool android_storage_take_microphone_result(bool *granted);
 
-/* Runtime RECORD_AUDIO permission. */
+/* Runtime RECORD_AUDIO permission. Results carry the request id so stale
+ * callbacks cannot start a take (B3). */
 bool android_permission_granted(void);
 bool android_request_microphone(void);
+unsigned android_microphone_request_id(void);
+bool android_microphone_result_ready(unsigned *id, bool *granted);
 
 #endif /* __ANDROID__ */
 

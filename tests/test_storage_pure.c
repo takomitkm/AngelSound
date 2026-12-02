@@ -40,6 +40,11 @@ int main(void)
     CHECK(n > 0);
     CHECK(strcmp(line, "recordings_dir=content://tree/primary%3AMusic\n") == 0);
     CHECK(storage_format_settings("x", line, 4) < 0);
+    /* B1: a path with a newline cannot be written or read back; reject
+     * instead of silently truncating to the first line. */
+    CHECK(storage_format_settings("/dir/first\nsecond", line, sizeof(line)) < 0);
+    CHECK(storage_parse_settings("recordings_dir=/dir/first\nsecond", out,
+                                 sizeof(out)) == 0);
 
     CHECK(storage_join(out, sizeof(out), "/a", "b.wav") > 0);
     CHECK(strcmp(out, "/a/b.wav") == 0);
