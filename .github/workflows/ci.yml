@@ -46,8 +46,15 @@ jobs:
           # ANGELSOUND_PURE_ONLY skips SDL entirely, so this is every test
           # that needs no audio/video device - no download, no device
           # boundary, a break shows up in seconds.
-          ctest --test-dir build --output-on-failure 2>&1 | tee quick.log
-          grep -E "^FAIL " quick.log && exit 1 || true
+          #
+          # ctest's own exit code is the gate: a timeout or a missing test
+          # fails without printing a FAIL line, so the log must be teed but
+          # never allowed to swallow the status.
+          if ! ctest --test-dir build --output-on-failure 2>&1 | tee quick.log; then
+            echo "--- failing assertions ---"
+            grep -E "^FAIL " quick.log || echo "(no FAIL lines; see the ctest summary above)"
+            exit 1
+          fi
 
       - name: Upload failure scene
         if: failure()
@@ -119,10 +126,14 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # Timestamped log so a failure can be inspected after the job ends;
-          # the `FAIL ` prefix in test output is the grep handle.
-          ctest --test-dir build -C Release --output-on-failure 2>&1 | tee ctest.log
-          grep -E "^FAIL " ctest.log && exit 1 || true
+          # Timestamped log so a failure can be inspected after the job ends.
+          # ctest's own exit code is the gate: a timeout prints no FAIL line,
+          # so the tee must not swallow the status.
+          if ! ctest --test-dir build -C Release --output-on-failure 2>&1 | tee ctest.log; then
+            echo "--- failing assertions ---"
+            grep -E "^FAIL " ctest.log || echo "(no FAIL lines; see the ctest summary above)"
+            exit 1
+          fi
 
       # Failure scene kept for inspection (running-tests phase 4 step 0):
       # if a test fails, the ctest log and the CTest scratch dir go up as an

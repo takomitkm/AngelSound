@@ -112,6 +112,20 @@ EXCLUDED (with reason):
   6/6 passed, 0 compiler warnings, smoke `video=offscreen renderer=yes`.
 - Android JNI/SAF code path has no local emulator: classified NEEDS_PORT locally;
   CI `android (assembleDebug)` is the compile-level gate.
+- Revert-fix check 2026-12-03 on school MinGW, for the two fixes this branch
+  added without ever seeing them red:
+  - **No-clobber (FM-24/33)**: replaced `link()` with a plain `rename()` on
+    POSIX and added `MOVEFILE_REPLACE_EXISTING` on Windows. Red as expected:
+    `storage_publish` failed at line 138 (`final2` came back as the original
+    name) and 141 (the original bytes were gone), and `storage_concurrent` /
+    `storage_xproc` failed every uniqueness assertion. Restoring the real
+    primitive gave 10/10 green.
+  - **NULL name view (FM-30)**: dropped the `m->files != NULL` guard in
+    `ui_list_row_range()`. Red as expected: `test_ui_layout` failed exactly at
+    the two assertions that pin the NULL-view contract (lines 212 and 214).
+    Restoring the guard gave green.
+  Both breaks were reverted before the branch was pushed; `git diff` on the
+  sources was empty afterwards.
 
 ## Run log
 
