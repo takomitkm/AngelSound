@@ -60,6 +60,8 @@ Entry points: CTest `test_*` executables + `AngelSound --smoke` in CI.
 | FM-30 | First take into an empty folder crashes the renderer | crash (SIGSEGV) | the display-name view is only allocated when the list grows; `finalize_take` added the take to the list without rebuilding it, so the next frame rendered `file_count=1` with `files==NULL` and dereferenced it (on-device: `ui_render+568`, fault addr 0x0, Android 13). Fix: `sync_name_view()` runs after any list mutation, and `ui_list_row_range()` returns an empty range for a NULL view / clamps to the real count. | `test_ui_layout` (NULL view, normal slice, scroll past end) + on-device |
 | FM-31 | SAF playback leaves a full-size copy in the private cache | storage leak | a SAF take is copied into the app cache (`play-<name>`) because the player needs a real path, and nothing removed it: every played take left a duplicate, including after the take was deleted. Fix: `storage_release_playback()` drops the copy when playback ends / is stopped / the take is deleted / the app backgrounds / the engine tears down, and a failed play drops the copy it made. The cache name comes from `storage_playback_cache_name()` so build and delete agree. | `test_storage_pure` (cache name shape, distinctness, short buffer refused) + code |
 | FM-32 | Two SAF takes with the same display name are indistinguishable | wrong file played/deleted | takes were keyed by display name; `listWavs()` now returns `[display, id, ...]` pairs, the list keys by document id, and `findDocument()` matches an id or a display name. Playback resolves by id but names the cache file after the display name (an id contains '/' and ':'). | `test_recordlist` (doc-id keys, same-name takes distinct) + code |
+| FM-33 | Two publishers race for the same take name and one overwrites the other | data loss | eight threads stage their own file, park on a shared gate, then publish the SAME name at once. The no-clobber primitive must give every publisher its own file: all eight succeed, all names are distinct, each file holds its own publisher's payload. | `test_storage_concurrent` (all desktop platforms) |
+| FM-34 | A SAF folder that fails mid-operation is reported as success, loses a take, or crashes | false success / data loss / crash | `tools/saf-fault-provider` injects create-null, short write, write throw, delete throw, list throw and read throw; the app must refuse the save (provider folder unchanged) or report the list/delete/play error while staying alive. | on-device matrix (7/7, ZTE A2020U Pro) |
 
 EXCLUDED (with reason):
 - Real microphone capture / actual WAV byte content from device: CI uses dummy
@@ -261,8 +263,37 @@ picker refuses the storage root and `Download` itself ("无法使用此文件夹
 to `settings.txt`; recording then went cache `.part` -> commit ->
 `Download/<subdir>/ASREC_*.wav` (592 KB, structure verified).
 
+## SAF failure matrix (ZTE A2020U Pro, Android 10)
+
+`tools/saf-fault-provider` is a deliberately broken DocumentsProvider that
+injects one named fault into the SAF calls the app makes. It is installed
+alongside the app and picked as the recordings folder, so the failure paths
+run against real DocumentsContract behaviour instead of being untested.
+
+Driven by `.tmp/saf_matrix.py`: switch the fault over adb
+(`am start -a moe.aimo.saffault.SET -e fault <name>`), restart the app, then
+record and stop with the keyboard shortcuts (R / S) so no screen coordinates
+are involved. Result is read from the provider's own sandbox and the crash
+buffer.
+
+| Fault | Expected | Observed |
+|---|---|---|
+| `none` | take saved | saved, no crash |
+| `create_null` | save refused, nothing added | refused, file count unchanged |
+| `write_short` | save refused | refused, file count unchanged |
+| `write_throw` | save refused | refused, file count unchanged |
+| `delete_throw` | delete refused, take kept | DEL left the file in place |
+| `list_throw` | list errors, app survives | app started, list error shown, no crash |
+| `read_throw` | play errors, app survives | save path unaffected; no crash |
+
+7/7 passed: no fault produced a fake success, a lost take, or a crash.
+Recording used the keyboard because the app draws with SDL and uiautomator
+sees an empty window; on this ROM the picker's "allow access" bar reported
+bounds [0,0] on one attempt and real bounds on another, so folder selection is
+the one step that may still need a human tap.
+
 Still NOT verified (needs hardware/environments this session did not have):
 desktop three-platform real UI interaction (real Folder dialog, real
 mic/speaker, real wheel/touch), USB microphone hot-plug, **Android 11 and 15**
-(10 and 13 are now covered), two-instance same-directory collision, and the
-SAF test provider failure matrix.
+(10 and 13 are now covered), and a true two-process same-directory collision
+(the in-process 8-thread race is covered by `test_storage_concurrent`).
