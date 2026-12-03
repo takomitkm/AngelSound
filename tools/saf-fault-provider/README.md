@@ -18,6 +18,9 @@ artifact.
 
 ## Use
 
+The whole matrix is automated by `tools/saf_matrix.py` (see below). To drive it
+by hand:
+
 ```sh
 adb install -r tools/saf-fault-provider/build/saf-fault-provider-debug.apk
 # In AngelSound: Folder -> "SAF Faults" -> use this folder
@@ -27,6 +30,23 @@ adb shell am start -a moe.aimo.saffault.SET -e fault write_throw
 
 Faults: `none`, `create_null`, `write_short`, `write_throw`, `delete_throw`,
 `list_throw`, `read_throw`.
+
+## Automated matrix
+
+`tools/saf_matrix.py` installs nothing itself; it drives an already-installed
+app and provider:
+
+```sh
+py tools/saf_matrix.py devices                    # which device is picked
+py tools/saf_matrix.py install path/to/app.apk    # MIUI-safe install
+py tools/saf_matrix.py setup                      # pick the folder (one human tap may be needed)
+py tools/saf_matrix.py run                        # all faults, PASS/FAIL per fault
+py tools/saf_matrix.py fault write_throw          # switch one fault
+```
+
+It records and stops with the keyboard shortcuts (R / S), because the app draws
+with SDL and uiautomator cannot see its buttons. Pass `-s SERIAL` when more than
+one device is attached.
 
 ## What each fault checks
 
