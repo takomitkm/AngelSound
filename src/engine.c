@@ -125,7 +125,11 @@ static bool confirm_delete(SDL_Window *window, const char *name)
         { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Cancel" },
         { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Delete" },
     };
-    char msg[512];
+    /* The name comes from a PATH_CAP-sized buffer, so the message must be
+     * large enough for all of it: a truncated name in a destructive
+     * confirmation would show a different file than the one being deleted
+     * (-Wformat-truncation caught this). */
+    char msg[PATH_CAP + 64];
     snprintf(msg, sizeof(msg), "Delete '%s'?\nThis cannot be undone.", name);
     SDL_MessageBoxData mb;
     memset(&mb, 0, sizeof(mb));

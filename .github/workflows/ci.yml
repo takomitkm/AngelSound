@@ -34,6 +34,7 @@ jobs:
           cmake -S . -B build
           -DCMAKE_BUILD_TYPE=Debug
           -DANGELSOUND_PURE_ONLY=ON
+          -DANGELSOUND_WERROR=ON
 
       - name: Build
         shell: bash
@@ -68,7 +69,7 @@ jobs:
           retention-days: 14
 
   build-test:
-    name: build-test (${{ matrix.os }})
+    name: build-test (${{ matrix.os }}, ${{ matrix.build_type }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -76,12 +77,21 @@ jobs:
       matrix:
         include:
           - os: windows-latest
+            build_type: Release
             bin: build/Release/AngelSound.exe
             video: offscreen
           - os: macos-latest
+            build_type: Release
             bin: build/AngelSound.app/Contents/MacOS/AngelSound
             video: dummy
           - os: ubuntu-latest
+            build_type: Release
+            bin: build/AngelSound
+            video: offscreen
+          # One Debug full build: assertions and -O0 behaviour differ from
+          # Release, and the pure-only quick job never builds the app.
+          - os: ubuntu-latest
+            build_type: Debug
             bin: build/AngelSound
             video: offscreen
     steps:
@@ -115,12 +125,13 @@ jobs:
         shell: bash
         run: >
           cmake -S . -B build
-          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           -DANGELSOUND_USE_SYSTEM_SDL3=OFF
+          -DANGELSOUND_WERROR=ON
 
       - name: Build
         shell: bash
-        run: cmake --build build --config Release --parallel 4
+        run: cmake --build build --config ${{ matrix.build_type }} --parallel 4
 
       - name: Test
         shell: bash
@@ -129,7 +140,7 @@ jobs:
           # Timestamped log so a failure can be inspected after the job ends.
           # ctest's own exit code is the gate: a timeout prints no FAIL line,
           # so the tee must not swallow the status.
-          if ! ctest --test-dir build -C Release --output-on-failure 2>&1 | tee ctest.log; then
+          if ! ctest --test-dir build -C ${{ matrix.build_type }} --output-on-failure 2>&1 | tee ctest.log; then
             echo "--- failing assertions ---"
             grep -E "^FAIL " ctest.log || echo "(no FAIL lines; see the ctest summary above)"
             exit 1
@@ -142,7 +153,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: ctest-failure-${{ matrix.os }}
+          name: ctest-failure-${{ matrix.os }}-${{ matrix.build_type }}
           path: |
             ctest.log
             build/Testing/

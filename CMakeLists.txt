@@ -13,6 +13,10 @@ option(ANGELSOUND_WINDOWS_GUI "Build as a GUI (no console) app on Windows" ON)
 # no SDL download, no device boundary, so a break in the WAV/publish/storage
 # logic gets a signal in seconds.  The full build links SDL.
 option(ANGELSOUND_PURE_ONLY "Build only the SDL-free modules and their tests" OFF)
+# Treat warnings in our own sources as errors.  Scoped to our targets, never
+# to SDL: a third-party warning is not ours to fix, and a global -Werror would
+# make the build hostage to it.
+option(ANGELSOUND_WERROR "Treat warnings in AngelSound's own sources as errors" OFF)
 
 if(MSVC)
     add_compile_options(/W4)
@@ -20,6 +24,19 @@ if(MSVC)
 else()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif()
+
+# Applied per target instead of globally so SDL's own warnings never gate the
+# build.  A no-op when ANGELSOUND_WERROR is off, which keeps every call site
+# identical.
+function(angelsound_werror target)
+    if(ANGELSOUND_WERROR)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /WX)
+        else()
+            target_compile_options(${target} PRIVATE -Werror)
+        endif()
+    endif()
+endfunction()
 
 # --- SDL3 ---------------------------------------------------------------------
 # Pure-only builds never link SDL, so they must not pay for downloading or
@@ -58,10 +75,12 @@ add_library(angelsound_common STATIC
     src/publish.c
     src/storage_pure.c)
 target_include_directories(angelsound_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+angelsound_werror(angelsound_common)
 
 if(NOT ANGELSOUND_PURE_ONLY)
 add_library(angelsound_audio STATIC src/audio.c src/audio_format.c)
 target_link_libraries(angelsound_audio PUBLIC angelsound_common SDL3::SDL3)
+angelsound_werror(angelsound_audio)
 
 if(ANDROID)
     add_library(AngelSound SHARED
@@ -72,11 +91,13 @@ if(ANDROID)
         src/android_jni.c)
     target_link_libraries(AngelSound PRIVATE angelsound_audio log android)
     target_include_directories(AngelSound PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    angelsound_werror(AngelSound)
     set_target_properties(AngelSound PROPERTIES OUTPUT_NAME "main")
 else()
     add_executable(AngelSound src/main.c src/engine.c src/ui.c src/storage.c)
     target_link_libraries(AngelSound PRIVATE angelsound_audio)
     target_include_directories(AngelSound PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    angelsound_werror(AngelSound)
 endif()
 
 if(WIN32 AND ANGELSOUND_WINDOWS_GUI)
