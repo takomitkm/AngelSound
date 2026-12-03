@@ -47,3 +47,11 @@ add_executable(test_storage_concurrent test_storage_concurrent.c)
 target_link_libraries(test_storage_concurrent PRIVATE angelsound_common Threads::Threads)
 add_test(NAME storage_concurrent COMMAND test_storage_concurrent)
 set_tests_properties(storage_concurrent PROPERTIES TIMEOUT 60)
+
+# A2 cross-process: six separate PROCESSES publish the same suggested name
+# at once.  Only a real second instance can express a no-clobber guarantee
+# that depends on separate kernel state.
+add_executable(test_storage_xproc test_storage_xproc.c)
+target_link_libraries(test_storage_xproc PRIVATE angelsound_common)
+add_test(NAME storage_xproc COMMAND test_storage_xproc)
+set_tests_properties(storage_xproc PROPERTIES TIMEOUT 120)
