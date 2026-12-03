@@ -88,12 +88,30 @@ EXCLUDED (with reason):
 
 ## Run layers
 
-- L0 (per edit, local): `py S:\apps\check\check_c.py <project>` (clangd+clice)
-  then build & `ctest` on the school Windows host (gcc + MSVC where available).
-- L2 (on demand): GitHub Actions build-test (Windows/macOS/Ubuntu) + android
-  assembleDebug. The workflow is `workflow_dispatch` only — run it from the
-  Actions tab or `gh workflow run ci.yml`; pushes and PRs trigger nothing.
-- L6: regression tests for FM-3 and FM-6 are permanent members of L0.
+- **L0 (per edit, seconds)** — `ANGELSOUND_PURE_ONLY=ON` builds only the
+  SDL-free modules, so no SDL download and no device boundary: the eight
+  device-free tests build and run in about a second (measured: 8/8, 0.57s).
+  Locally that is `cmake -DANGELSOUND_PURE_ONLY=ON -DANGELSOUND_WERROR=ON`
+  plus `ctest`; in CI it is the `quick` job, which finishes long before the
+  full matrix. `py S:\apps\check\check_c.py <project>` (clangd+clice) still
+  runs before any school-host build.
+- **L1 (per edit, minutes)** — full build + `ctest` on the school Windows host
+  via `tools/build-school.bat <tree>` (gcc/MinGW; set `-DSDL3_DIR` to the
+  SDL3 tree there).
+- **L2 (on demand)** — GitHub Actions: `build-test` on Windows/macOS/Ubuntu
+  Release plus one Ubuntu **Debug** full build, and `android assembleDebug`.
+  `ANGELSOUND_WERROR=ON` in every job, so a new warning in our sources fails
+  the build. `workflow_dispatch` only - pushes and PRs trigger nothing.
+- **L5 (release)** — the L2 matrix is the release matrix for this project;
+  there is no separate nightly tier. No `schedule:` workflows exist, so the
+  60-day fork-inactivity shutdown does not apply.
+- **L6 (every run)** — the FM regressions are permanent members of L0/L1:
+  FM-3/FM-6 in `test_wav`/`test_practice`, FM-24/FM-33 in
+  `test_storage_publish`/`test_storage_concurrent`/`test_storage_xproc`,
+  FM-30 in `test_ui_layout`, FM-31/FM-32 in `test_storage_pure`/`test_recordlist`.
+- **Fingerprint and failure scene** — every job prints the commit, run id and
+  runner before building, and a failing job uploads its ctest log plus
+  `build/Testing/` as an artifact.
 
 ## Red/green evidence
 
