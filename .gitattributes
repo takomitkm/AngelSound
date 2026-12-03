@@ -1,0 +1,15 @@
+# Batch files must keep CRLF: cmd.exe mis-parses a .bat with LF line endings
+# (this bit the build scripts during the review-plan work).
+*.bat text eol=crlf
+
+# Sources and docs stay LF.
+*.c   text eol=lf
+*.h   text eol=lf
+*.md  text eol=lf
+*.py  text eol=lf
+*.sh  text eol=lf
+*.yml text eol=lf
+*.m   text eol=lf
+*.java text eol=lf
+*.xml text eol=lf
+*.gradle text eol=lf
