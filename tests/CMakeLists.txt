@@ -18,6 +18,7 @@ add_executable(test_ui_layout test_ui_layout.c)
 target_link_libraries(test_ui_layout PRIVATE angelsound_common)
 add_test(NAME ui_layout COMMAND test_ui_layout)
 
+if(NOT ANGELSOUND_PURE_ONLY)
 add_executable(test_audio_format test_audio_format.c)
 target_link_libraries(test_audio_format PRIVATE angelsound_audio)
 add_test(NAME audio_format COMMAND test_audio_format)
@@ -29,6 +30,7 @@ add_test(NAME audio_engine COMMAND test_audio_engine)
 # Guard against a hang on a runner without a usable audio backend: fail fast
 # instead of blocking the whole CI job until its 30-minute cap.
 set_tests_properties(audio_engine PROPERTIES TIMEOUT 60)
+endif() # NOT ANGELSOUND_PURE_ONLY
 # A2: the publish path must not overwrite an existing file.  Runs the real
 # platform primitive (MoveFileExW without REPLACE_EXISTING on Windows,
 # link+unlink / exclusive-probe+rename elsewhere) with no SDL device, so it is

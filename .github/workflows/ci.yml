@@ -11,6 +11,55 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # L0 fast layer: the pure modules only (no SDL, no device), so a break gets
+  # a signal in well under a minute instead of waiting behind the full matrix.
+  # running-tests phase 1: keep the "change once" loop in minutes.
+  quick:
+    name: quick (ubuntu, pure modules)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Fingerprint
+        shell: bash
+        run: |
+          echo "commit=$(git rev-parse HEAD)"
+          echo "run=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT}"
+
+      - name: Configure
+        shell: bash
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DANGELSOUND_PURE_ONLY=ON
+
+      - name: Build
+        shell: bash
+        run: cmake --build build --parallel 4
+
+      - name: Fast tests
+        shell: bash
+        run: |
+          set -o pipefail
+          # ANGELSOUND_PURE_ONLY skips SDL entirely, so this is every test
+          # that needs no audio/video device - no download, no device
+          # boundary, a break shows up in seconds.
+          ctest --test-dir build --output-on-failure 2>&1 | tee quick.log
+          grep -E "^FAIL " quick.log && exit 1 || true
+
+      - name: Upload failure scene
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: quick-failure
+          path: |
+            quick.log
+            build/Testing/
+          if-no-files-found: ignore
+          retention-days: 14
+
   build-test:
     name: build-test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -31,6 +80,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      # Version fingerprint: the test log must say which commit and which
+      # build options produced it, so a result can never be attributed to the
+      # wrong tree (running-tests phase 1: "prove which version you tested").
+      - name: Fingerprint
+        shell: bash
+        run: |
+          echo "commit=$(git rev-parse HEAD)"
+          echo "short=$(git rev-parse --short HEAD)"
+          echo "dirty=$(git status --porcelain | wc -l)"
+          echo "run=${GITHUB_RUN_ID} attempt=${GITHUB_RUN_ATTEMPT}"
+          echo "runner=${RUNNER_OS} $(cmake --version | head -1)"
 
       - name: Install Linux build deps
         if: runner.os == 'Linux'
@@ -56,7 +117,26 @@ jobs:
 
       - name: Test
         shell: bash
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: |
+          set -o pipefail
+          # Timestamped log so a failure can be inspected after the job ends;
+          # the `FAIL ` prefix in test output is the grep handle.
+          ctest --test-dir build -C Release --output-on-failure 2>&1 | tee ctest.log
+          grep -E "^FAIL " ctest.log && exit 1 || true
+
+      # Failure scene kept for inspection (running-tests phase 4 step 0):
+      # if a test fails, the ctest log and the CTest scratch dir go up as an
+      # artifact so the failure does not have to be reproduced.
+      - name: Upload failure scene
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctest-failure-${{ matrix.os }}
+          path: |
+            ctest.log
+            build/Testing/
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Smoke
         shell: bash

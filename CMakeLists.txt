@@ -9,6 +9,10 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(ANGELSOUND_USE_SYSTEM_SDL3 "Prefer an installed SDL3 over FetchContent" ON)
 option(ANGELSOUND_BUILD_TESTS "Build the unit tests" ON)
 option(ANGELSOUND_WINDOWS_GUI "Build as a GUI (no console) app on Windows" ON)
+# Build only the SDL-free modules and their tests.  This is the fast layer:
+# no SDL download, no device boundary, so a break in the WAV/publish/storage
+# logic gets a signal in seconds.  The full build links SDL.
+option(ANGELSOUND_PURE_ONLY "Build only the SDL-free modules and their tests" OFF)
 
 if(MSVC)
     add_compile_options(/W4)
@@ -18,6 +22,9 @@ else()
 endif()
 
 # --- SDL3 ---------------------------------------------------------------------
+# Pure-only builds never link SDL, so they must not pay for downloading or
+# configuring it (that is the whole point of the fast layer).
+if(NOT ANGELSOUND_PURE_ONLY)
 if(ANDROID AND ANGELSOUND_USE_SYSTEM_SDL3)
     # Android uses the SDL3 AAR's Prefab package; it supplies the headers and
     # the shared libSDL3.so that SDLActivity loads.
@@ -40,6 +47,7 @@ if(NOT TARGET SDL3::SDL3)
         URL_HASH SHA256=f3bb06f55bed9557227a700af2ea62e49497ebdf58037732a731a5fb3ef8581f)
     FetchContent_MakeAvailable(SDL3)
 endif()
+endif() # NOT ANGELSOUND_PURE_ONLY
 
 # --- targets ------------------------------------------------------------------
 add_library(angelsound_common STATIC
@@ -51,6 +59,7 @@ add_library(angelsound_common STATIC
     src/storage_pure.c)
 target_include_directories(angelsound_common PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
+if(NOT ANGELSOUND_PURE_ONLY)
 add_library(angelsound_audio STATIC src/audio.c src/audio_format.c)
 target_link_libraries(angelsound_audio PUBLIC angelsound_common SDL3::SDL3)
 
@@ -91,6 +100,8 @@ if(WIN32 AND TARGET SDL3::SDL3)
                     "$<TARGET_FILE_DIR:AngelSound>")
     endif()
 endif()
+
+endif() # NOT ANGELSOUND_PURE_ONLY: audio + app targets
 
 # --- tests --------------------------------------------------------------------
 if(ANGELSOUND_BUILD_TESTS AND NOT ANDROID)
